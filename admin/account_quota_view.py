@@ -1,8 +1,46 @@
 """Create only the anonymous quota view using the existing read-only role."""
 
+import re
+
+from guard.account_quota import PLAN_LABELS
+
 from .provision_diagnostics import MARKER
 
 VIEW_MARKER = MARKER + "-account-quota-v1"
+ELIGIBLE = "a.deleted_at IS NULL AND a.platform='openai' AND a.type='oauth' AND a.status='active' AND a.schedulable"
+ACCOUNT_ID = "nullif(btrim(a.credentials->>'chatgpt_account_id'),'')"
+USER_ID = "nullif(btrim(a.credentials->>'chatgpt_user_id'),'')"
+IDENTITY = f"""CASE WHEN jsonb_typeof(a.credentials->'chatgpt_account_id')='string'
+ AND jsonb_typeof(a.credentials->'chatgpt_user_id')='string'
+ AND {ACCOUNT_ID} IS NOT NULL AND {USER_ID} IS NOT NULL
+ THEN encode(sha256(convert_to(jsonb_build_array({ACCOUNT_ID},{USER_ID})::text,'UTF8')),'hex') END"""
+
+
+def binding_sql(second_name):
+    """Establish the initial slots using the unique named new authorization."""
+    if not isinstance(second_name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}", second_name):
+        raise ValueError("invalid_second_account_name")
+    return f"""BEGIN READ ONLY; SET LOCAL statement_timeout='3s';
+WITH known AS (
+ SELECT {IDENTITY} AS identity, lower(btrim(a.name))='{second_name.lower()}' AS named_second
+ FROM public.accounts a WHERE {ELIGIBLE}
+), scope AS (
+ SELECT count(DISTINCT identity) AS identities, count(*) FILTER (WHERE identity IS NULL) AS unknown,
+        count(*) FILTER (WHERE named_second) AS second_matches,
+        max(identity) FILTER (WHERE named_second) AS second_identity FROM known
+)
+SELECT CASE WHEN identities=2 AND unknown=0 AND second_matches=1 THEN json_build_array(
+ (SELECT min(identity) FROM known WHERE identity<>second_identity), second_identity) ELSE 'null'::json END
+FROM scope;
+ROLLBACK;"""
+
+
+def validate_bindings(bindings):
+    if (not isinstance(bindings, (list, tuple)) or len(bindings) != 2
+            or any(not isinstance(value, str) or not re.fullmatch(r"[a-f0-9]{64}", value) for value in bindings)
+            or bindings[0] == bindings[1]):
+        raise ValueError("two_distinct_quota_bindings_required")
+    return bindings
 
 
 def _number(key, integer=False):
@@ -18,7 +56,7 @@ def _stamp(key):
     return f"CASE WHEN {value} ~ '{regex}' THEN {value} END"
 
 
-def view_sql():
+def view_sql(bindings=None):
     columns = [_stamp("codex_usage_updated_at") + " AS sampled_at"]
     for prefix, upstream in [("short", "5h"), ("weekly", "7d")]:
         columns.extend(
@@ -48,15 +86,49 @@ def view_sql():
     details = f"{points}->'credits'"
     balance = f"btrim({details}->>'balance')"
     sampled = f"{points}->>'fetched_at'"
+    order = "ORDER BY a.id" if bindings is None else "PARTITION BY a.account_slot ORDER BY a.id"
     columns.extend([
-        "row_number() OVER (ORDER BY a.id) AS record_order",
+        f"row_number() OVER ({order}) AS record_order",
         f"coalesce(jsonb_typeof({details})='object',false) AS points_present",
         f"CASE WHEN jsonb_typeof({details}->'has_credits')='boolean' THEN ({details}->>'has_credits')::boolean END AS points_available",
         f"CASE WHEN jsonb_typeof({details}->'unlimited')='boolean' THEN ({details}->>'unlimited')::boolean END AS points_unlimited",
         f"CASE WHEN jsonb_typeof({details}->'balance')='string' AND {balance} ~ '^[0-9]{{1,15}}(\\.[0-9]{{1,12}})?$' THEN {balance} END AS points_balance",
         f"CASE WHEN {sampled} ~ '^[0-9]{{1,12}}$' THEN ({sampled})::bigint END AS points_sampled_at",
     ])
-    projection = ",\n ".join(columns)
+    if bindings is None:
+        projection = ",\n ".join(columns)
+        selection = f"""WITH eligible AS (
+ SELECT a.id,a.extra,
+  CASE WHEN jsonb_typeof(a.credentials->'chatgpt_account_id')='string' THEN {ACCOUNT_ID} END AS account_identity,
+  CASE WHEN jsonb_typeof(a.credentials->'chatgpt_user_id')='string' THEN {USER_ID} END AS user_identity
+ FROM public.accounts a WHERE {ELIGIBLE}
+), scope AS (
+ SELECT count(*) AS eligible_records,
+  count(DISTINCT (account_identity,user_identity)) FILTER(WHERE account_identity IS NOT NULL AND user_identity IS NOT NULL) AS identity_count,
+  count(*) FILTER(WHERE account_identity IS NULL OR user_identity IS NULL) AS unidentified_records FROM eligible
+) SELECT scope.eligible_records,scope.identity_count,scope.unidentified_records,
+ {projection}
+FROM eligible a CROSS JOIN scope;"""
+    else:
+        first, second = validate_bindings(bindings)
+        plan_codes = ",".join(f"'{code}'" for code in PLAN_LABELS)
+        columns.extend([
+            "a.account_slot",
+            "CASE WHEN a.plan_code='chatgptpro' THEN 'pro' "
+            f"WHEN a.plan_code IN ({plan_codes}) THEN a.plan_code END AS plan_code",
+        ])
+        projection = ",\n ".join(columns)
+        selection = f"""WITH bound(account_slot, fingerprint) AS (
+ VALUES (1,'{first}'),(2,'{second}')
+), eligible AS (
+ SELECT a.id,a.extra,b.account_slot,
+  regexp_replace(lower(btrim(a.credentials->>'plan_type')),'[[:space:]_-]+','','g') AS plan_code
+ FROM public.accounts a JOIN bound b ON b.fingerprint=({IDENTITY})
+ WHERE {ELIGIBLE}
+) SELECT count(*) OVER (PARTITION BY a.account_slot) AS eligible_records,
+ 1::bigint AS identity_count, 0::bigint AS unidentified_records,
+ {projection}
+FROM eligible a;"""
     return f"""BEGIN;
 SET LOCAL lock_timeout='1s'; SET LOCAL statement_timeout='5s';
 DO $guard$ BEGIN
@@ -70,18 +142,7 @@ DO $guard$ BEGIN
  END IF;
 END $guard$;
 CREATE OR REPLACE VIEW bot_diagnostics.account_quota WITH (security_barrier=true) AS
- WITH eligible AS (
-  SELECT id,extra,
-   CASE WHEN jsonb_typeof(credentials->'chatgpt_account_id')='string' THEN nullif(btrim(credentials->>'chatgpt_account_id'),'') END AS account_identity,
-   CASE WHEN jsonb_typeof(credentials->'chatgpt_user_id')='string' THEN nullif(btrim(credentials->>'chatgpt_user_id'),'') END AS user_identity
-  FROM public.accounts WHERE deleted_at IS NULL AND platform='openai' AND type='oauth' AND status='active' AND schedulable
- ), scope AS (
-  SELECT count(*) AS eligible_records,
-   count(DISTINCT (account_identity,user_identity)) FILTER(WHERE account_identity IS NOT NULL AND user_identity IS NOT NULL) AS identity_count,
-   count(*) FILTER(WHERE account_identity IS NULL OR user_identity IS NULL) AS unidentified_records FROM eligible
- ) SELECT scope.eligible_records,scope.identity_count,scope.unidentified_records,
- {projection}
- FROM eligible a CROSS JOIN scope;
+{selection}
 COMMENT ON VIEW bot_diagnostics.account_quota IS '{VIEW_MARKER}';
 REVOKE ALL ON bot_diagnostics.account_quota FROM PUBLIC;
 GRANT SELECT ON bot_diagnostics.account_quota TO bot_diagnostics_ro;

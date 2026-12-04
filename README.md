@@ -106,7 +106,7 @@ Preserve Native login/cursor/history/bindings and uncertain-send state when load
 
 Investment model failures retain only a normalized error code and timestamp in the existing delivery metadata for up to seven days. From the deployed source directory, operators can run `python3 admin/model_failures.py --limit 20` to read them. The output omits message text, sender IDs, and credentials.
 
-## Shared upstream account quota
+## Upstream account quota
 
 True mentions asking `账号用量`, `账号剩余额度`, or `账号重置时间和剩余重置次数`
 use a fixed read-only query. Existing `我的用量`, member aliases, Token/cost queries,
@@ -115,18 +115,17 @@ questions are clarified. Ordinary account quota replies and a short development
 recommendation use no model call; explicit detailed follow-ups use at most one
 ordinary model call and retain the locally verified quota figures.
 
-The dedicated `bot_diagnostics.account_quota` view compares the active OAuth
-records' identity internally without exposing it. The reader requires one verified
-shared identity, chooses the latest valid window snapshot, and never sums or
-averages duplicate account records. Missing/invalid windows remain unknown;
-expired data is not presented as a new zero-use window. `codex_usage_updated_at`
-is the stored account snapshot timestamp, not a per-window timestamp or the time
-the bot query ran. Samples over five minutes old are labeled as previous records.
-Percentages have two decimals; reset, sample, and expiry times use Beijing time
-to the minute.
+The dedicated `bot_diagnostics.account_quota` view pins two verified upstream
+identities to `账号一` and `账号二`. Identity matching happens inside PostgreSQL.
+Each account uses its own latest valid window snapshot. Multiple authorizations
+for one account share that account's statistics. Missing, invalid, and expired
+windows are labeled per account. `codex_usage_updated_at` timestamps the stored
+account snapshot. The reply labels samples over five minutes old as previous
+records. Percentages have two decimals. Reset, sample, and expiry times use
+Beijing time to the minute.
 
-Reset opportunities and spendable Codex points use the first created active
-authorization (record ID ascending, ranked internally without exposing IDs).
+Reset opportunities and spendable Codex points use each account's first created
+active authorization. The view ranks these records internally by creation order.
 Other authorization caches do not override this choice, even when newer or
 different. The reset count has no independent sampling timestamp and is labeled
 as cached, possibly changed, with each opportunity's expiry; expiry is not a
@@ -140,6 +139,12 @@ points are explicit. Quota sampling times cannot date either of these caches.
 Replies combine each value with its timestamp, use one Beijing-time heading,
 and shorten same-year dates to month/day while retaining years across year
 boundaries. Cached or unavailable data remains explicit.
+
+Each query reads the stored subscription code and displays the recognized
+Sub2API plan label, including `Plus`, `Pro 100`, and `Pro 200`. The next query
+picks up a plan change with the same account number. Missing or conflicting
+plan codes are shown as unconfirmed. The two account blocks share one short
+recommendation.
 
 The reader never calls usage/quota management APIs, probes a model, refreshes
 credentials, consumes reset opportunities, or changes account mappings. Only
@@ -162,3 +167,7 @@ The bounded `--revision primary-reset-points` rollout uses a separate receipt
 and rollback snapshot for the primary-record selection and points extension.
 `--revision concise-replies` loads the presentation change with an AstrBot-only
 restart and verifies that the query service's process invocation is unchanged.
+`--revision dual-accounts` uses `--second-account-name` during preparation to
+locate the second upstream identity among the two verified active identities.
+Preparation stores opaque identity fingerprints in the restricted rollout
+receipt and the view matches by fingerprint on subsequent queries.

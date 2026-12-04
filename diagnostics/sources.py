@@ -244,10 +244,11 @@ class Sources:
         return data
 
     def account_quota(self):
-        from guard.account_quota import snapshot_data
+        from guard.account_quota import account_snapshots
         rows=self.sql("SELECT coalesce(json_agg(x),'[]'::json) FROM "
-            "(SELECT * FROM bot_diagnostics.account_quota ORDER BY record_order LIMIT 16) x")
-        return snapshot_data(rows)
+            "(SELECT * FROM bot_diagnostics.account_quota WHERE record_order <= 16 "
+            "ORDER BY record_order LIMIT 32) x")
+        return account_snapshots(rows)
 
     def member_usage(self,target,metrics,period,window,rank,range_start_epoch=None,range_end_epoch=None):
         if target=='all':selector='TRUE'

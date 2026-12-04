@@ -2,6 +2,10 @@
 
 User-facing bot changes are recorded here in reverse chronological order. Dates use `YYYY-MM-DD`.
 
+## 2026-12-04
+
+- Show two separate upstream accounts with fixed numbers, current stored subscription labels, and each account's own usage windows, reset opportunities, and Codex points. The two account blocks share one short recommendation.
+
 ## 2026-11-20
 
 - Require two consecutive 1 GiB storage samples for a warning; 2 GiB critical alerts and the independent storage protection remain immediate.

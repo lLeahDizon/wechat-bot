@@ -12,7 +12,7 @@ import sys
 import tarfile
 import time
 
-from .account_quota_view import view_sql
+from .account_quota_view import binding_sql, validate_bindings, view_sql
 from .history_rollout import (
     ASTRBOT, PROTECTED, ROOT, container_states, native_state_metrics,
     native_status, preflight, read_json, run, task_root, write_json,
@@ -25,6 +25,11 @@ SOURCE_PATHS = {
     "guard/account_quota.py", "guard/core.py", "guard/model.py",
     "plugin/main.py", "tests/test_account_quota.py",
 }
+DUAL_ACCOUNT_PATHS = {
+    "admin/account_quota_view.py", "admin/account_quota_rollout.py",
+    "admin/framework_probe.py", "diagnostics/sources.py",
+    "guard/account_quota.py", "tests/test_account_quota.py",
+}
 RECEIPT = ROOT / "admin-evidence/account-quota-rollout.json"
 
 
@@ -32,8 +37,11 @@ def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def runtime_targets():
+def runtime_targets(dual_accounts=False):
     plugin = ROOT / "plugins/astrbot_plugin_sub2api_guard"
+    if dual_accounts:
+        name = "guard/account_quota.py"
+        return {name: plugin / name}
     return {
         **{name: plugin / name for name in
            ["guard/account_quota.py", "guard/core.py", "guard/model.py"]},
@@ -42,7 +50,7 @@ def runtime_targets():
     }
 
 
-def check_patch(patch, expected):
+def check_patch(patch, expected, allowed=SOURCE_PATHS):
     if not patch or len(patch.encode()) > 128 * 1024:
         raise ValueError("invalid_patch_size")
     if hashlib.sha256(patch.encode()).hexdigest() != expected:
@@ -51,7 +59,7 @@ def check_patch(patch, expected):
     names = []
     for line in rows.splitlines():
         added, removed, name = line.split("\t")
-        if not added.isdecimal() or not removed.isdecimal() or name not in SOURCE_PATHS:
+        if not added.isdecimal() or not removed.isdecimal() or name not in allowed:
             raise ValueError("patch_path_not_allowed")
         names.append(name)
     if not names or len(names) != len(set(names)):
@@ -71,18 +79,23 @@ def database(sql):
                input_text=sql, timeout=12)
 
 
-def prepare(patch, expected, *, restart_query=True):
+def prepare(patch, expected, *, restart_query=True, second_account_name=None):
     task_root()
     if RECEIPT.exists():
         raise RuntimeError("quota_rollout_already_started_reconcile_receipt")
-    check_patch(patch, expected)
+    dual_accounts = second_account_name is not None
+    source_paths = DUAL_ACCOUNT_PATHS if dual_accounts else SOURCE_PATHS
+    targets = runtime_targets(dual_accounts)
+    check_patch(patch, expected, source_paths)
     before = preflight()
+    bindings = (validate_bindings(json.loads(database(binding_sql(second_account_name))))
+                if dual_accounts else None)
     code = ROOT / "code"
-    for name in SOURCE_PATHS:
+    for name in source_paths:
         path = code / name
         if path.is_symlink() or any(parent.is_symlink() for parent in path.parents):
             raise RuntimeError("source_symlink")
-    for name, target in runtime_targets().items():
+    for name, target in targets.items():
         source = code / name
         if source.exists() != target.exists() or (source.exists() and sha(source) != sha(target)):
             raise RuntimeError("runtime_source_drift")
@@ -94,8 +107,8 @@ def prepare(patch, expected, *, restart_query=True):
         "WHERE n.nspname='bot_diagnostics' AND c.relname='account_quota'; ROLLBACK;")
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     archive = ROOT / "diagnostics" / ("rollback-usage-" + stamp + ".tar.gz")
-    paths = [code / name for name in SOURCE_PATHS]
-    paths.extend(runtime_targets().values())
+    paths = [code / name for name in source_paths]
+    paths.extend(targets.values())
     paths.extend([ROOT / "admin-evidence/staged-source-sha256.json",
                   ROOT / "admin-evidence/deployed-source-sha256.json"])
     with tarfile.open(archive, "x:gz") as backup:
@@ -113,13 +126,15 @@ def prepare(patch, expected, *, restart_query=True):
         "restart_query": restart_query,
         "query_invocation": run(["systemctl", "show", "sub2api-wechat-query.service", "--property=InvocationID", "--value"]).strip(),
     }
+    if dual_accounts:
+        receipt["quota_bindings"] = bindings
     write_json(RECEIPT, receipt)
     run(["git", "-C", str(code), "apply", "-"], input_text=patch)
-    for name in SOURCE_PATHS:
+    for name in source_paths:
         (code / name).chmod(0o444)
-    receipt.update(phase="source_prepared", changed_sha256={name: sha(code / name) for name in SOURCE_PATHS})
+    receipt.update(phase="source_prepared", changed_sha256={name: sha(code / name) for name in source_paths})
     write_json(RECEIPT, receipt)
-    return {"phase": receipt["phase"], "backup_created": True, "changed_paths": len(SOURCE_PATHS),
+    return {"phase": receipt["phase"], "backup_created": True, "changed_paths": len(source_paths),
             "runtime_restarted": False, "private_templates_preserved": True}
 
 
@@ -137,6 +152,16 @@ def check_receipt():
     return receipt
 
 
+def quota_projection_valid(data, dual_accounts):
+    if not isinstance(data, dict) or data.get("status") != "ok":
+        return False
+    if not dual_accounts:
+        return True
+    accounts = data.get("accounts")
+    return (isinstance(accounts, list) and all(isinstance(account, dict) for account in accounts)
+            and [(account.get("slot"), account.get("status")) for account in accounts] == [(1, "ok"), (2, "ok")])
+
+
 def verify_prepared():
     receipt = check_receipt()
     if receipt["phase"] != "source_prepared":
@@ -146,18 +171,21 @@ def verify_prepared():
     required = ["account_quota_local_without_model", "account_quota_detail_one_call",
                 "account_quota_strict_mention", "usage_personal_and_rank_replayed",
                 "account_points_local", "primary_reset_record"]
+    dual_accounts = "quota_bindings" in receipt
+    if dual_accounts:
+        required.append("independent_account_quota_replayed")
     value = rows[-1] if rows else {}
     if (any(value.get(name) is not True for name in required)
             or any(value.get(name) != 0 for name in
                    ["actual_server_writes", "actual_model_calls", "actual_messages_sent"])):
         raise RuntimeError("quota_framework_probe_failed")
     if receipt.get("restart_query", True):
-        database(view_sql())
+        database(view_sql(receipt.get("quota_bindings")))
     run(["python3", str(ROOT / "code/admin/verify_readonly_permissions.py")], timeout=30)
     from diagnostics.sources import Sources
     from diagnostics.protocol import evidence, public_result
     data = Sources().account_quota()
-    if data.get("status") != "ok" or not public_result(evidence("account_quota", data)):
+    if not quota_projection_valid(data, dual_accounts) or not public_result(evidence("account_quota", data)):
         raise RuntimeError("anonymous_quota_projection_failed")
     receipt.update(phase="verified", framework=value, verified_at=time.time())
     write_json(RECEIPT, receipt)
@@ -172,7 +200,7 @@ def activate():
     current = preflight()
     if current["containers"] != receipt["before"]["containers"]:
         raise RuntimeError("container_changed_before_activation")
-    for name, target in runtime_targets().items():
+    for name, target in runtime_targets("quota_bindings" in receipt).items():
         if target.exists() and sha(ROOT / "code" / name) == sha(target):
             continue
         if target.is_symlink() or target.parent.is_symlink():
@@ -220,12 +248,13 @@ def verify_live():
     from diagnostics.client import QueryBudget
     from guard.account_quota import format_account_quota
     value = QueryBudget(Path("/run/sub2api-wechat-query/query.sock")).query({"op": "account_quota"})
-    if value.get("state") != "ok" or value.get("data", {}).get("status") != "ok":
+    dual_accounts = "quota_bindings" in receipt
+    if value.get("state") != "ok" or not quota_projection_valid(value.get("data", {}), dual_accounts):
         raise RuntimeError("live_quota_query_failed")
     heartbeat = read_json(ROOT / "astrbot-data/sub2api_guard/heartbeat.json")
     if heartbeat.get("guard") != "ready" or heartbeat.get("at", 0) < receipt["activation_at"]:
         raise RuntimeError("guard_heartbeat_not_ready")
-    if any(sha(target) != receipt["changed_sha256"][name] for name, target in runtime_targets().items()):
+    if any(sha(target) != receipt["changed_sha256"][name] for name, target in runtime_targets(dual_accounts).items()):
         raise RuntimeError("runtime_hash_mismatch")
     manifest = {str(path.relative_to(ROOT / "code")): sha(path)
                 for path in (ROOT / "code").rglob("*") if path.is_file()
@@ -247,14 +276,21 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("stage", choices=["prepare", "verify-prepared", "activate", "verify-live"])
     parser.add_argument("--patch-sha256")
-    parser.add_argument("--revision", choices=["initial", "primary-reset-points", "concise-replies"], default="initial")
+    parser.add_argument("--revision", choices=["initial", "primary-reset-points", "concise-replies", "dual-accounts"],
+                        default="initial")
+    parser.add_argument("--second-account-name")
     args = parser.parse_args()
     if args.revision != "initial":
         RECEIPT = ROOT / "admin-evidence" / ("account-quota-" + args.revision + ".json")
     if args.stage == "prepare":
+        if (args.revision == "dual-accounts") != (args.second_account_name is not None):
+            parser.error("dual-accounts preparation requires --second-account-name")
         value = prepare(sys.stdin.read(128 * 1024 + 1), args.patch_sha256,
-                        restart_query=args.revision != "concise-replies")
+                        restart_query=args.revision != "concise-replies",
+                        second_account_name=args.second_account_name)
     else:
+        if args.second_account_name is not None:
+            parser.error("--second-account-name is only used to prepare the account bindings")
         value = {"verify-prepared": verify_prepared, "activate": activate, "verify-live": verify_live}[args.stage]()
     print(json.dumps(value, ensure_ascii=False))
 

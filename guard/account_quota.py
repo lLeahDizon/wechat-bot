@@ -11,6 +11,26 @@ import time
 BJT = datetime.timezone(datetime.timedelta(hours=8), "Asia/Shanghai")
 MAX_EPOCH = 253402300799
 STALE_SECONDS = 300
+ACCOUNT_LABELS = {1: "账号一", 2: "账号二"}
+PLAN_LABELS = {
+    "free": "Free",
+    "go": "Go",
+    "plus": "Plus",
+    "prolite": "Pro 100",
+    "pro": "Pro 200",
+    "promax": "Pro 500",
+    "team": "Business",
+    "selfservebusinessusagebased": "Business",
+    "selfservebusinessprolite": "Business Premium",
+    "business": "Enterprise",
+    "enterprise": "Enterprise",
+    "ent26": "Enterprise",
+    "enterprisecbpautomation": "Enterprise (Automation)",
+    "enterprisecbpusagebased": "Enterprise",
+    "edu": "Edu",
+    "eduplus": "Edu Plus",
+    "edupro": "Edu Pro",
+}
 ACCOUNT = re.compile(r"账号|帐号|(?:上游|共享|当前|服务)(?:账户|套餐)|^(?:账户|套餐)")
 METRIC = re.compile(
     r"用量|额度|配额|余额|点数|积分|百分|比例|剩|余量|可用|重置|使用率|使用情况|还能用"
@@ -199,6 +219,33 @@ def snapshot_data(rows, now=None):
     }
 
 
+def account_snapshots(rows, now=None):
+    """Validate each pinned account's rows and format an anonymous response."""
+    now = time.time() if now is None else now
+    scope = "upstream_accounts"
+    if not isinstance(rows, list) or len(rows) > 32 or any(not isinstance(row, dict) for row in rows):
+        return {"scope": scope, "status": "unavailable"}
+    if rows and all("account_slot" not in row for row in rows):
+        return snapshot_data(rows, now)
+
+    groups = {slot: [] for slot in ACCOUNT_LABELS}
+    for row in rows:
+        slot = row.get("account_slot")
+        if type(slot) is not int or slot not in groups:
+            return {"scope": scope, "status": "unavailable"}
+        groups[slot].append(row)
+
+    accounts = []
+    for slot, group in groups.items():
+        snapshot = snapshot_data(group, now)
+        plan = group[0].get("plan_code") if group else None
+        if (snapshot["status"] != "ok" or not isinstance(plan, str) or plan not in PLAN_LABELS
+                or any(row.get("plan_code") != plan for row in group)):
+            plan = None
+        accounts.append({"slot": slot, "plan_code": plan, **snapshot})
+    return {"scope": scope, "status": "ok", "accounts": accounts}
+
+
 def primary_record(rows):
     # The view ranks active authorizations by record ID without exposing IDs.
     matches = [row for row in rows if type(row.get("record_order")) is int and row["record_order"] == 1]
@@ -303,9 +350,20 @@ def usable_windows(data, now=None):
     return valid
 
 
+def quota_windows(data, now=None):
+    if data.get("status") != "ok":
+        return []
+    accounts = data.get("accounts")
+    if isinstance(accounts, list):
+        return [window for account in accounts
+                if isinstance(account, dict) and account.get("status") == "ok"
+                for window in usable_windows(account, now)]
+    return usable_windows(data, now)
+
+
 def recommendation(data, now=None):
     now = time.time() if now is None else now
-    windows = usable_windows(data, now)
+    windows = quota_windows(data, now)
     if not windows:
         return ""
     if any(w["state"] == "stale" for w in windows):
@@ -320,24 +378,16 @@ def recommendation(data, now=None):
     return "建议：日常medium；复杂排错／架构按需提高推理强度。"
 
 
-def format_account_quota(result, tone="default", now=None):
-    now = time.time() if now is None else now
-    if (
-        not isinstance(result, dict)
-        or result.get("state") != "ok"
-        or not isinstance(result.get("data"), dict)
-    ):
-        return "暂未取得可核对的账号额度快照，本次不猜测百分比。"
-    data = result["data"]
+def _account_lines(data, now):
     if data.get("status") == "identity_unverified":
-        return "共享账号关系暂无法核实，本次不合并或猜测额度。"
+        return ["账号额度暂无法核实"]
     if data.get("status") != "ok" or not isinstance(data.get("windows"), list):
-        return "暂未取得有效的账号额度快照，本次不猜测百分比。"
+        return ["暂无可用的额度快照"]
     kinds = [item.get("kind") for item in data["windows"] if isinstance(item, dict)]
     if len(kinds) != 2 or set(kinds) != {"short_term", "weekly"}:
-        return "账号额度窗口格式异常，本次不猜测百分比。"
+        return ["账号额度窗口格式异常"]
     valid = {item.get("kind"): item for item in usable_windows(data, now)}
-    lines = ["查到啦，共享账号额度（北京时间）" if tone == "gentle" else "共享账号额度（北京时间）"]
+    lines = []
     for raw in data["windows"]:
         kind = raw.get("kind") if isinstance(raw, dict) else None
         if kind not in {"short_term", "weekly"}:
@@ -390,6 +440,39 @@ def format_account_quota(result, tone="default", now=None):
         lines.append(f"点数：{description}（{_brief_time(sampled, now)}{record}）")
     else:
         lines.append("点数：暂无数据")
+    return lines
+
+
+def format_account_quota(result, tone="default", now=None):
+    now = time.time() if now is None else now
+    if (not isinstance(result, dict) or result.get("state") != "ok"
+            or not isinstance(result.get("data"), dict)):
+        return "暂未取得可核对的账号额度快照，本次不猜测百分比。"
+
+    data = result["data"]
+    accounts = data.get("accounts")
+    prefix = "查到啦，" if tone == "gentle" else ""
+    if isinstance(accounts, list) and data.get("status") == "ok":
+        lines = [prefix + "账号额度（北京时间）"]
+        for account in accounts:
+            slot = account.get("slot") if isinstance(account, dict) else None
+            if type(slot) is not int or slot not in ACCOUNT_LABELS:
+                continue
+            plan = account.get("plan_code")
+            label = PLAN_LABELS.get(plan) if isinstance(plan, str) else None
+            lines.append(f"{ACCOUNT_LABELS[slot]} · {label or '档位暂无法确认'}")
+            details = _account_lines(account, now)
+            if len(details) == 4:
+                lines.extend([*details[:2], " · ".join(details[2:])])
+            else:
+                lines.extend(details)
+    else:
+        if data.get("status") == "identity_unverified":
+            return "共享账号关系暂无法核实，本次不合并或猜测额度。"
+        details = _account_lines(data, now)
+        if len(details) == 1:
+            return details[0] + "，本次不猜测百分比。"
+        lines = [prefix + "共享账号额度（北京时间）", *details]
     note = recommendation(data, now)
     if note:
         lines.append(note)
@@ -403,11 +486,7 @@ def advice_answer(data, key_file, api_base, model_call=None):
     model_call = call if model_call is None else model_call
     evidence = data["account_quota_evidence"]
     local = data["quota_summary"]
-    windows = (
-        usable_windows(evidence.get("data", {}))
-        if evidence.get("data", {}).get("status") == "ok"
-        else []
-    )
+    windows = quota_windows(evidence.get("data", {}))
     result = {
         "scope": "service",
         "answer": local,
@@ -423,7 +502,7 @@ def advice_answer(data, key_file, api_base, model_call=None):
         result["answer"] = format_account_quota(evidence, data.get("tone", "default"))
         return result, [{}]
     result["answer"] = format_account_quota(evidence, data.get("tone", "default"))
-    if not usable_windows(evidence.get("data", {})):
+    if not quota_windows(evidence.get("data", {})):
         return result, [usage]
     text = answer.get("answer", "") if isinstance(answer, dict) else ""
     from .core import unsafe
