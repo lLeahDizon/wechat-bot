@@ -2,6 +2,10 @@
 
 User-facing bot changes are recorded here in reverse chronological order. Dates use `YYYY-MM-DD`.
 
+## 2026-12-09
+
+- Restored shared question-answering and public web search to medium reasoning effort; model selection and workflow budgets are unchanged.
+
 ## 2026-12-04
 
 - Show two separate upstream accounts with fixed numbers, current stored subscription labels, and each account's own usage windows, reset opportunities, and Codex points. The two account blocks share one short recommendation.
