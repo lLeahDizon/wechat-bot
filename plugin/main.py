@@ -125,8 +125,13 @@ class Sub2APIGuard(Star):
                 return
             mentions = raw.get('mentions', {})
             mentioned = isinstance(mentions, dict) and mentions.get('state') == 'known' and mentions.get('self') is True
+            question = event.get_message_str() or ''
+            plain_status_probe = (
+                subject == self.engine.config.get('owner_subject_hash')
+                and question.strip() == '状态测速纯文本'
+            )
             incoming = Incoming(group=event.get_group_id() or '', sender=event.get_sender_id() or '',
-                message_id=str(event.message_obj.message_id or ''), text=event.get_message_str() or '',
+                message_id=str(event.message_obj.message_id or ''), text='状态' if plain_status_probe else question,
                 mentioned=mentioned, timestamp=float(event.message_obj.timestamp),
                 from_self=event.get_sender_id() == event.get_self_id())
             decision = None
@@ -238,6 +243,8 @@ class Sub2APIGuard(Star):
                 decision.reply=mask_labels(decision.reply,self.engine.config.get('hidden_label_rules',[]))
                 if self.engine.output_unsafe(decision.reply,decision):
                     decision.reply = '答复未通过信息检查，本次不发送详情。请联系管理员核实。'
+                if plain_status_probe and decision.category == 'status':
+                    event.set_extra('wechat_native_plain_status_probe', True)
                 await event.send(MessageChain().message(decision.reply))
                 status = event.adapter.state.message_status(event.message_obj.message_id)
                 self.engine.delivered(incoming, decision, status)

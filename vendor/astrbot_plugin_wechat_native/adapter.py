@@ -1138,6 +1138,7 @@ class WeChatNativeAdapter(Platform):
                         thread.endswith("@chatroom")
                         and mentions is None
                         and source_status != "replied"
+                        and not (event and event.get_extra("wechat_native_plain_status_probe") is True)
                     ):
                         mentions = {"userIds": [source["senderId"]]}
                         auto_mention = True

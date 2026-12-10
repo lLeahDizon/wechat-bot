@@ -2,6 +2,10 @@
 
 User-facing bot changes are recorded here in reverse chronological order. Dates use `YYYY-MM-DD`.
 
+## 2026-12-10
+
+- Added an owner-only status probe to compare group reply latency with and without an automatic mention.
+
 ## 2026-12-09
 
 - Restored shared question-answering and public web search to medium reasoning effort; model selection and workflow budgets are unchanged.
