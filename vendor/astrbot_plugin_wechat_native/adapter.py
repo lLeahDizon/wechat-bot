@@ -104,6 +104,10 @@ _RUNTIME_EVENT_FIELDS = {
     "inbox_item_started": {},
     "inbox_item_completed": {},
     "inbox_item_review": {},
+    "reply_send_stage": {
+        "stage": {"lock", "mention", "source", "submit"},
+        "elapsed_ms": "duration",
+    },
     "inbox_retry_scheduled": {
         "category": {"timeout", "network", "unexpected"},
         "delay_seconds": "delay",
@@ -145,6 +149,9 @@ def _safe_runtime_event(message: str, args: tuple) -> str:
                 or len(value) > 2
                 or not 1 <= int(value) <= 30
             ):
+                return "event=diagnostic_invalid"
+        elif rule == "duration":
+            if not value.isascii() or not value.isdecimal() or len(value) > 9:
                 return "event=diagnostic_invalid"
         elif value not in rule:
             return "event=diagnostic_invalid"
@@ -1087,12 +1094,22 @@ class WeChatNativeAdapter(Platform):
                     self._run_task = None
 
     async def send_chain(self, thread: str, chain, *, source=None, event=None) -> bool:
+        def log_stage(stage: str, started: float) -> None:
+            _runtime_log(
+                logging.INFO,
+                "event=reply_send_stage stage=%s elapsed_ms=%d",
+                stage,
+                int((time.monotonic() - started) * 1000),
+            )
+
         if self.stopped:
             raise RuntimeError("WeChat Native 已停止")
         task = asyncio.current_task()
         self._send_tasks.add(task)
+        lock_started = time.monotonic()
         try:
             async with self._send_lock:
+                log_stage("lock", lock_started)
                 if self.stopped:
                     raise RuntimeError("WeChat Native 已停止")
                 if event and event.get_extra("wechat_native_quote_invalidated"):
@@ -1125,6 +1142,7 @@ class WeChatNativeAdapter(Platform):
                         mentions = {"userIds": [source["senderId"]]}
                         auto_mention = True
                 if mentions:
+                    mention_started = time.monotonic()
                     try:
                         await self.client.prepare_group_mentions(
                             thread, [self.bot_self_id, *mentions.get("userIds", [])]
@@ -1137,8 +1155,14 @@ class WeChatNativeAdapter(Platform):
                             raise
                         logger.warning("WeChat Native 省略自动 @，继续发送回复正文；%s", error)
                         mentions = None
+                    finally:
+                        log_stage("mention", mention_started)
                 if source:
-                    current = await self.client.message(message_id)
+                    source_started = time.monotonic()
+                    try:
+                        current = await self.client.message(message_id)
+                    finally:
+                        log_stage("source", source_started)
                     if (
                         current.get("id") != message_id
                         or current.get("accountId") != self.native_config.account_id
@@ -1215,6 +1239,7 @@ class WeChatNativeAdapter(Platform):
                     return False
                 key = "astrbot-" + uuid.uuid4().hex
                 self.state.begin_send(key, message_id, thread)
+                submit_started = time.monotonic()
                 try:
                     receipt = await self.client.send_text(thread, text, key, mentions, quote=quote)
                 except BaseException as error:
@@ -1235,6 +1260,8 @@ class WeChatNativeAdapter(Platform):
                         key,
                     )
                     raise
+                finally:
+                    log_stage("submit", submit_started)
                 self.state.finish_send(key, "accepted", receipt["id"])
                 if message_id:
                     self.state.mark_message(message_id, "replied")
