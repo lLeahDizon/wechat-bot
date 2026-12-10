@@ -4,7 +4,7 @@ User-facing bot changes are recorded here in reverse chronological order. Dates 
 
 ## 2026-12-10
 
-- Added an owner-only status probe to compare group reply latency with and without an automatic mention.
+- Removed automatic @ mentions from bot replies to reduce group reply latency. Replies still require a real @ of the bot to trigger.
 
 ## 2026-12-09
 

@@ -40,7 +40,6 @@ from .event import (
     session_target,
 )
 from .native_client import (
-    GroupMembersUnavailable,
     MediaError,
     NativeAPIError,
     NativeClient,
@@ -1125,7 +1124,6 @@ class WeChatNativeAdapter(Platform):
                 if self.client.closed:
                     raise ValueError("Native 客户端未连接，未提交发送")
                 message_id = source["id"] if source else None
-                auto_mention = False
                 if source:
                     source_status = self.state.message_status(message_id)
                     if source_status in {"needs_review", "failed", "partial"}:
@@ -1134,28 +1132,12 @@ class WeChatNativeAdapter(Platform):
                         if event:
                             event.stop_event()
                         return False
-                    if (
-                        thread.endswith("@chatroom")
-                        and mentions is None
-                        and source_status != "replied"
-                        and not (event and event.get_extra("wechat_native_plain_status_probe") is True)
-                    ):
-                        mentions = {"userIds": [source["senderId"]]}
-                        auto_mention = True
                 if mentions:
                     mention_started = time.monotonic()
                     try:
                         await self.client.prepare_group_mentions(
                             thread, [self.bot_self_id, *mentions.get("userIds", [])]
                         )
-                    except GroupMembersUnavailable as error:
-                        if not auto_mention or error.code in {
-                            "auth_required",
-                            "account_identity_mismatch",
-                        }:
-                            raise
-                        logger.warning("WeChat Native 省略自动 @，继续发送回复正文；%s", error)
-                        mentions = None
                     finally:
                         log_stage("mention", mention_started)
                 if source:
