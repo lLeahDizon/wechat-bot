@@ -29,7 +29,7 @@ SELECT b.subject,coalesce(k.enabled AND (k.starts_at IS NULL OR k.starts_at<=now
 FROM wechat_cpr.bindings b LEFT JOIN public.client_api_keys k ON k.id=b.key_ref;
 CREATE VIEW wechat_cpr.coverage AS
 SELECT greatest((SELECT min(created_at) FROM public.client_api_keys),
-               now()-make_interval(days=>coalesce((SELECT usage_retention_days FROM public.runtime_settings LIMIT 1),31)))
+               now()-make_interval(days=>coalesce((SELECT usage_retention_days::integer FROM public.runtime_settings LIMIT 1),31)))
        AS available_since;
 CREATE FUNCTION wechat_cpr.usage(p_start timestamptz, p_end timestamptz)
 RETURNS TABLE(subject text, binding_available boolean, total_tokens bigint, usd_amount text,
