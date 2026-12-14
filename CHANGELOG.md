@@ -2,6 +2,11 @@
 
 User-facing bot changes are recorded here in reverse chronological order. Dates use `YYYY-MM-DD`.
 
+## 2026-12-14
+
+- Moved model replies, member Token and cost rankings, and single-account quota snapshots to CPR. Public web search retains its separate gateway credential.
+- CPR usage reports distinguish retained history, missing prices and estimated charges. Account quota reports use the saved snapshot without fetching reset-card inventory.
+
 ## 2026-12-10
 
 - Removed automatic @ mentions from bot replies to reduce group reply latency. Replies still require a real @ of the bot to trigger.

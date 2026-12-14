@@ -15,6 +15,13 @@ Public research can extract text from PDFs up to the existing 2 MiB download lim
 
 The Native WeChat adapter under `vendor/astrbot_plugin_wechat_native` is vendored from its upstream project; its license is included with the source. Use `config/policy.example.json` as a template. The runtime `config/policy.json` is ignored and must be supplied separately.
 
+CPR can supply model responses and the group’s member usage and account quota.
+The model receives its own runtime Key, and public search keeps its separate
+credential. The CPR query role receives SELECT on anonymous views only.
+An operator provisions the views with private, pinned CPR IDs using
+`admin/provision_cpr.py`. Historical answers cover CPR records within its
+configured retention, and fees may include estimates or missing prices.
+
 ## Source synchronization
 
 This private GitHub repository is the durable source copy. Server-side code fixes must be brought back here, verified, committed, and pushed; planned changes should be developed from this repository. See `AGENTS.md`. Record user-facing changes in `CHANGELOG.md`.

@@ -207,9 +207,10 @@ def _token_line(item,unit,include_name=False,names=None,rank=None):
     prefix=f'{rank}. ' if rank is not None else ''
     if not item.get('binding_available'):
         return prefix+'当前授权关联不可用，未改查其他Key。'
+    fields=['total_tokens'] if 'input_tokens' not in item else fields
     if any(type(item.get(key)) is not int or item[key]<0 for key in fields):
         raise ValueError('invalid_token_result')
-    if item['input_tokens']!=sum(item[key] for key in fields[:3]) or item['total_tokens']!=item['input_tokens']+item['output_tokens']:
+    if len(fields)>1 and (item['input_tokens']!=sum(item[key] for key in fields[:3]) or item['total_tokens']!=item['input_tokens']+item['output_tokens']):
         raise ValueError('invalid_token_totals')
     label=''
     if include_name:
@@ -225,7 +226,7 @@ def _usage_comment(token_items,usd_items,names=None):
     for items,field,label in [(token_items,'total_tokens','Token'),(usd_items,'usd_amount','费用')]:
         values=[]
         for item in items:
-            if not item.get('binding_available'):continue
+            if not item.get('binding_available') or (field=='usd_amount' and item.get('cost_incomplete')):continue
             try:value=item[field] if field=='total_tokens' else decimal_amount(item[field])
             except (KeyError,TypeError,ValueError):continue
             values.append((value,names.get(item.get('subject'),NAMES.get(item.get('subject'),'该成员'))))
@@ -272,6 +273,16 @@ def format_member_usage(result,tone='default',unit='auto',names=None,commentary=
     if not isinstance(data,dict):return '统计结果格式异常，本次不提供数字。'
     try:period=_period_label(data)
     except (OverflowError,OSError,TypeError,ValueError):return '统计范围格式异常，本次不提供数字。'
+    cpr=data.get('source')=='cpr'
+    if cpr and data.get('coverage')=='unavailable':
+        return period+'超出 CPR 可查询的记录范围。'
+    def fee(item):
+        if not cpr:return _amount(item.get('usd_amount'))
+        value=item.get('usd_amount')
+        if value is None:return '费用未知' if item.get('cost_incomplete') else '$0.00'
+        suffix=('（部分记录未定价）' if item.get('cost_incomplete') else
+                '（含估算）' if item.get('cost_estimated') else '')
+        return _amount(value)+suffix
     ranking=data.get('rank') is True
     token_items=data.get('token_items',[]);usd_items=data.get('usd_items',[])
     if not isinstance(token_items,list) or not isinstance(usd_items,list):
@@ -290,13 +301,13 @@ def format_member_usage(result,tone='default',unit='auto',names=None,commentary=
                 lines.extend(rendered)
             except (TypeError,ValueError):return 'Token统计格式异常，本次不提供未经核实的数字。'
         else:lines.append('暂无已记录用量。')
-        lines.append('Sub2API美元额度消耗排行：')
+        lines.append('CPR费用排行（按已计价金额）：' if cpr else 'Sub2API美元额度消耗排行：')
         fee_rows=[item for item in usd_items[:10] if item.get('binding_available')]
         if not fee_rows:lines.append('暂无实际扣费记录。')
         for index,item in enumerate(fee_rows,1):
             subject=item.get('subject');label=(names or {}).get(subject,NAMES.get(subject))
             if not isinstance(label,str) or not label:return '排行榜成员显示映射不完整，本次不显示个人数据。'
-            try:amount=_amount(item.get('usd_amount'))
+            try:amount=fee(item)
             except (TypeError,ValueError):return '美元额度统计格式异常，本次不提供未经核实的数字。'
             lines.append(f'{index}. {label} {amount}')
     else:
@@ -308,13 +319,16 @@ def format_member_usage(result,tone='default',unit='auto',names=None,commentary=
             for item in usd_items:
                 if not item.get('binding_available'):
                     lines.append('当前授权关联不可用，未改查其他Key。');continue
-                try:amount=_amount(item.get('usd_amount'))
+                try:amount=fee(item)
                 except (TypeError,ValueError):return '美元额度统计格式异常，本次不提供未经核实的数字。'
                 subject=item.get('subject');label=(names or {}).get(subject,NAMES.get(subject))
-                lines.append((label+'：' if len(usd_items)>1 and label else '')+f'Sub2API费用消耗 {amount}。')
+                lines.append((label+'：' if len(usd_items)>1 and label else '')+f'{"CPR费用" if cpr else "Sub2API费用消耗"} {amount}。')
+    if cpr and data.get('coverage')=='partial':
+        since=datetime.datetime.fromtimestamp(data['covered_since'],BJT).strftime('%Y-%m-%d %H:%M')
+        lines.append('仅覆盖北京时间 '+since+' 起的 CPR 记录。')
     if commentary:lines.append(_usage_comment(token_items,usd_items,names))
     at=datetime.datetime.fromtimestamp(result['captured_at'],datetime.timezone(datetime.timedelta(hours=8))).strftime('%m-%d %H:%M:%S')
-    lines.append('统计截至'+at+('。费用合计来自Sub2API使用记录的实际扣费字段；如显示mUSD/µUSD等则为换算单位。' if usd_items else '；计量记录不等于成功请求次数。'))
+    lines.append('统计截至'+at+('。费用合计来自Sub2API使用记录的实际扣费字段；如显示mUSD/µUSD等则为换算单位。' if usd_items and not cpr else '。' if cpr else '；计量记录不等于成功请求次数。'))
     return '\n'.join(lines)
 
 

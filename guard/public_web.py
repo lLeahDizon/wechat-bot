@@ -22,7 +22,7 @@ from urllib.parse import parse_qs, unquote, urljoin, urlsplit, urlunsplit
 
 DNS_POOL=ThreadPoolExecutor(max_workers=4,thread_name_prefix='public-dns')
 DNS_SLOTS=threading.BoundedSemaphore(4)
-BLOCKED_HOSTS={'api.apiroute.asia','localhost','host.docker.internal','metadata.google.internal'}
+BLOCKED_HOSTS={'api.apiroute.asia','cpr.apiroute.asia','localhost','host.docker.internal','metadata.google.internal'}
 MAX_BODY=2*1024*1024
 MAX_PDF_PAGES=40
 MAX_PDF_TEXT=40000

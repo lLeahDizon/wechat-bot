@@ -21,7 +21,7 @@ from .guard.history import (
 from .guard.improvements import review as review_feedback
 from .guard.investment import run_isolated as run_investment
 from .guard.league import LeagueKnowledge, catalogue
-from .guard.model import ModelFailure, call
+from .guard.model import SEARCH_KEY, ModelFailure, call, model_key
 from .guard.public_web import PublicResearch
 from .guard.reminder_delivery import ReminderDelivery
 from .guard.usage import format_member_usage
@@ -31,7 +31,6 @@ FAQ = Path('/run/bot-config/faq.json')
 SNAPSHOT = Path('/run/bot-status/public.json')
 STATE = Path('/AstrBot/data/sub2api_guard/state.sqlite')
 LOL_CATALOGUE = Path('/run/bot-config/lol-catalogue.json')
-KEY = Path('/run/secrets/sub2api-key')
 LOGGER = logging.getLogger('sub2api_guard')
 
 
@@ -47,7 +46,8 @@ class Sub2APIGuard(Star):
             raise RuntimeError('public_faq_validation_failed')
         seed=catalogue(LOL_CATALOGUE)
         self.league=LeagueKnowledge(STATE.parent/'lol-cache',seed)
-        self.research=PublicResearch(STATE.parent/'public-web-cache',key_file=KEY)
+        self.model_key = model_key(config['api_base'])
+        self.research=PublicResearch(STATE.parent/'public-web-cache',key_file=SEARCH_KEY)
         self.engine = Engine(config, faq, STATE, SNAPSHOT,league_catalog=seed)
         self.member_locks = {}
         self.processing = asyncio.Semaphore(2)
@@ -189,41 +189,41 @@ class Sub2APIGuard(Star):
                     try:
                         if decision.intent=='account_quota':
                             from .guard.account_quota import advice_answer
-                            result,usages=await asyncio.to_thread(advice_answer,decision.model_input,KEY,self.engine.config['api_base'])
+                            result,usages=await asyncio.to_thread(advice_answer,decision.model_input,self.model_key,self.engine.config['api_base'])
                             for usage in usages:self.engine.record_usage(usage)
                         elif decision.intent=='feedback':
-                            result,usages=await asyncio.to_thread(review_feedback,decision.model_input,KEY,self.engine.config['api_base'])
+                            result,usages=await asyncio.to_thread(review_feedback,decision.model_input,self.model_key,self.engine.config['api_base'])
                             for usage in usages:self.engine.record_usage(usage)
                             if result.get('failure'):raise ModelFailure(result['failure'])
                         elif decision.intent=='question_review':
-                            result,usages=await asyncio.to_thread(review_question,decision.model_input['question'],KEY,self.engine.config['api_base'])
+                            result,usages=await asyncio.to_thread(review_question,decision.model_input['question'],self.model_key,self.engine.config['api_base'])
                             for usage in usages:self.engine.record_usage(usage)
                             if result.get('failure'):raise ModelFailure(result['failure'])
                         elif decision.intent=='general':
-                            result,usages,proof=await asyncio.to_thread(general_answer,decision.model_input,KEY,self.engine.config['api_base'],self.research)
+                            result,usages,proof=await asyncio.to_thread(general_answer,decision.model_input,self.model_key,self.engine.config['api_base'],self.research)
                             for usage in usages:self.engine.record_usage(usage)
                             decision.evidence_ids.update(proof)
                             decision.public_urls.update(result.pop('_verified_public_urls',[]))
                             if result.get('failure'):raise ModelFailure(result['failure'])
                         elif decision.intent=='investment':
-                            result,usages,proof=await asyncio.to_thread(run_investment,decision.model_input,KEY,self.engine.config['api_base'])
+                            result,usages,proof=await asyncio.to_thread(run_investment,decision.model_input,self.model_key,self.engine.config['api_base'])
                             for usage in usages:self.engine.record_usage(usage)
                             decision.evidence_ids.update(proof)
                             decision.public_urls.update(result.pop('_verified_public_urls',[]))
                             if result.get('failure'):raise ModelFailure(result['failure'])
                         elif decision.intent=='lol':
-                            result,usage=await asyncio.to_thread(self.league.answer,decision.model_input,KEY,self.engine.config['api_base'])
+                            result,usage=await asyncio.to_thread(self.league.answer,decision.model_input,self.model_key,self.engine.config['api_base'])
                             self.engine.record_usage(usage);decision.evidence_ids.add('lol_data')
                             self.engine.league_catalog.update(champions=self.league.champions,
                                 item_names=list(self.league.terms),rune_names=[],version=self.league.current_version)
                         elif self.engine.config.get('diagnostics_enabled'):
-                            result,usages,evidence=await asyncio.to_thread(diagnose,decision.model_input,KEY,self.engine.config['api_base'])
+                            result,usages,evidence=await asyncio.to_thread(diagnose,decision.model_input,self.model_key,self.engine.config['api_base'])
                             for usage in usages:self.engine.record_usage(usage)
                             decision.evidence_ids.update(item['id'] for item in evidence)
                             decision.contains_personal_usage=any(item.get('op')=='token_usage' for item in evidence)
                             if result.get('failure'):raise ModelFailure(result['failure'])
                         else:
-                            result,usage=await asyncio.to_thread(call,decision.model_input,KEY,self.engine.config['api_base'])
+                            result,usage=await asyncio.to_thread(call,decision.model_input,self.model_key,self.engine.config['api_base'])
                             self.engine.record_usage(usage)
                         self.engine.interpret(decision,result)
                     except ModelFailure as error:

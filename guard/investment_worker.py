@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 from .investment import run_research
-from .model import call
+from .model import MODEL_BASES, SEARCH_KEY, call
 from .public_web import PinnedHTTPS, PublicHTTP, PublicResearch
 
 
@@ -17,10 +17,10 @@ def main():
     if not isinstance(request, dict) or set(request) != {"data", "key_file", "api_base"}:
         raise ValueError("invalid_worker_request")
     data = request["data"]
-    if not isinstance(data, dict) or request["api_base"] != "https://api.apiroute.asia/v1":
+    if not isinstance(data, dict) or request["api_base"] not in MODEL_BASES:
         raise ValueError("invalid_worker_scope")
     fetcher = PublicHTTP(resolver=socket.getaddrinfo, connection=PinnedHTTPS).get
-    research = PublicResearch(cache=None, fetch=fetcher, key_file=Path(request["key_file"]))
+    research = PublicResearch(cache=None, fetch=fetcher, key_file=SEARCH_KEY)
     result, usages, evidence = run_research(data, Path(request["key_file"]), request["api_base"],
         model_call=call, research=research)
     sys.stdout.write(json.dumps({"result": result, "usages": usages, "evidence": evidence}, ensure_ascii=False))

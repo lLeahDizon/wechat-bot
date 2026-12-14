@@ -97,28 +97,21 @@ class ProtocolTests(unittest.TestCase):
             self.assertIn('BEGIN READ ONLY',run.call_args.kwargs['input'])
             self.assertIn("statement_timeout='2500ms'",run.call_args.kwargs['input'])
 
-    def test_member_usage_query_uses_fixed_views_and_record_cost_for_the_requested_period(self):
+    def test_member_usage_queries_only_cpr_views_and_respects_dates(self):
         source=Sources()
         result={'token_items':[],'usd_items':[]}
-        with patch.object(source,'sql',return_value=result) as query:
+        with patch.object(source,'cpr_sql',return_value=result) as query:
             data=source.member_usage('all',['tokens','usd'],'today',15,True)
         sql=query.call_args.args[0]
-        self.assertIn('bot_diagnostics.allowed_subjects',sql)
-        self.assertIn('bot_diagnostics.allowed_tokens',sql)
-        self.assertIn('sum(u.cache_creation_tokens)',sql)
-        self.assertIn('sum(u.actual_cost)',sql)
-        self.assertNotIn('u.cache_write_tokens',sql)
-        self.assertIn("AT TIME ZONE 'Asia/Shanghai'",sql)
-        self.assertNotIn('public.api_keys',sql)
-        self.assertNotIn('api_key_id',sql)
-        self.assertNotIn('allowed_quota_usage',sql)
-        self.assertEqual(data['period'],'today');self.assertTrue(data['rank'])
-        with patch.object(source,'sql',return_value=result) as query:
+        for part in ('wechat_cpr.usage(t.requested_start,t.requested_end)',
+                     "AT TIME ZONE 'Asia/Shanghai'",'cost_incomplete'):
+            self.assertIn(part,sql)
+        self.assertNotIn('bot_diagnostics',sql)
+        self.assertEqual(data['period'],'today')
+        with patch.object(source,'cpr_sql',return_value=result) as query:
             data=source.member_usage('flower',['tokens','usd'],'range',15,False,1793510400,1793770000)
-        ranged=query.call_args.args[0]
-        self.assertIn('to_timestamp(1793510400)',ranged)
-        self.assertIn('to_timestamp(1793770000)',ranged)
-        self.assertIn('sum(u.actual_cost)',ranged)
+        self.assertIn('to_timestamp(1793510400)',query.call_args.args[0])
+        self.assertIn('to_timestamp(1793770000)',query.call_args.args[0])
         self.assertEqual(data['range_start_epoch'],1793510400)
 
 

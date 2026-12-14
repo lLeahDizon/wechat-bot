@@ -74,12 +74,22 @@ class Sources:
         self.cpu_value=None
 
     def sql(self,select):
+        return self._sql(select, ['docker','exec','-i','sub2api-postgres','psql','-X','-qAt',
+            '-U','bot_diagnostics_ro','-d','sub2api','-v','ON_ERROR_STOP=1'])
+
+    def cpr_sql(self, select):
+        password=(self.root/'diagnostics/cpr-reader-password').read_text().strip()
+        if not re.fullmatch(r'[a-f0-9]{48}',password):
+            raise OSError('cpr_reader_unavailable')
+        args=['docker','exec','-i','codex-proxy-rs-postgres-1','sh','-c',
+            'IFS= read -r PGPASSWORD && export PGPASSWORD && exec psql -XqAt -U wechat_cpr_ro -d codex_proxy -v ON_ERROR_STOP=1']
+        return self._sql(select,args,password+'\n')
+
+    def _sql(self,select,args,prefix=''):
         # The role sees only dedicated views. SQL text is constructed solely by
         # the fixed methods below after protocol validation, never by the model.
         text="BEGIN READ ONLY; SET LOCAL statement_timeout='2500ms'; SET LOCAL lock_timeout='500ms'; "+select+'; ROLLBACK;'
-        result=subprocess.run(['docker','exec','-i','sub2api-postgres','psql','-X','-qAt',
-            '-U','bot_diagnostics_ro','-d','sub2api','-v','ON_ERROR_STOP=1'],
-            input=text,capture_output=True,text=True,timeout=4)
+        result=subprocess.run(args,input=prefix+text,capture_output=True,text=True,timeout=4)
         if result.returncode or len(result.stdout)>32768:raise OSError('database_reader_unavailable')
         # json_agg(row) may include literal formatting newlines between rows.
         # psql -qAt emits this one SELECT value without transaction tags.
@@ -224,73 +234,48 @@ class Sources:
             'account_identity_disclosed':False,'authentication_probe_performed':False}
 
     def token_usage(self,target,period,window):
-        condition="u.created_at >= date_trunc('day', now() AT TIME ZONE 'Asia/Shanghai') AT TIME ZONE 'Asia/Shanghai'" if period=='today' else f"u.created_at>=now()-interval '{window} minutes'"
-        selector="b.subject IN ('flower','gentle')" if target=='both' else f"b.subject='{target}'"
-        data=self.sql("SELECT json_build_object('items',coalesce(json_agg(x),'[]'::json)) FROM (SELECT b.subject,b.available AS binding_available,"
-            "count(u.created_at) AS metered_records,coalesce(sum(input_tokens),0) AS ordinary_input_tokens,"
-            "coalesce(sum(cache_creation_tokens),0) AS cache_write_tokens,coalesce(sum(cache_read_tokens),0) AS cache_read_tokens,"
-            "coalesce(sum(input_tokens::bigint+cache_creation_tokens+cache_read_tokens),0) AS input_tokens,"
-            "coalesce(sum(output_tokens),0) AS output_tokens,"
-            "coalesce(sum(input_tokens::bigint+output_tokens+cache_creation_tokens+cache_read_tokens),0) AS total_tokens "
-            f"FROM bot_diagnostics.allowed_subjects b LEFT JOIN bot_diagnostics.allowed_tokens u ON u.subject=b.subject AND {condition} "
-            f"WHERE {selector} GROUP BY b.subject,b.available) x")
-        for item in data['items']:
-            if not item['binding_available']:
-                for name in list(item):
-                    if name.endswith('_tokens') or name=='metered_records':item[name]=None
-        data.update(period=period,window_minutes=window if period=='window' else None,timezone='Asia/Shanghai',
-                    input_includes_cache=True,reasoning_already_in_output=True)
-        # A deleted/expired binding has no rows and is not silently rebound.
-        return data
+        subjects=['flower','gentle'] if target=='both' else target
+        data=self.member_usage(subjects,['tokens'],period,window,False)
+        return {**data,'items':data['token_items']}
 
     def account_quota(self):
-        from guard.account_quota import account_snapshots
-        rows=self.sql("SELECT coalesce(json_agg(x),'[]'::json) FROM "
-            "(SELECT * FROM bot_diagnostics.account_quota WHERE record_order <= 16 "
-            "ORDER BY record_order LIMIT 32) x")
-        return account_snapshots(rows)
+        from guard.account_quota import snapshot_data
+        row=self.cpr_sql("SELECT coalesce((SELECT row_to_json(q) FROM wechat_cpr.quota q),'{}'::json)")
+        data=snapshot_data([row] if row else [])
+        return {'source':'cpr','status':data['status'],'accounts':[
+            {**data,'slot':1,'plan_code':row.get('plan_code')}] if row else []}
 
     def member_usage(self,target,metrics,period,window,rank,range_start_epoch=None,range_end_epoch=None):
-        if target=='all':selector='TRUE'
-        else:
-            subjects=[target] if isinstance(target,str) else target
-            selector='b.subject IN ('+','.join("'"+subject+"'" for subject in subjects)+')'
-        ctes=[f"bound AS (SELECT b.subject,b.available AS binding_available FROM bot_diagnostics.allowed_subjects b WHERE {selector})"]
-        day_start="date_trunc('day', now() AT TIME ZONE 'Asia/Shanghai') AT TIME ZONE 'Asia/Shanghai'"
-        if period=='today':condition=f"u.created_at>={day_start} AND u.created_at<=now()"
-        elif period=='window':condition=f"u.created_at>=now()-interval '{window} minutes' AND u.created_at<=now()"
-        elif period=='range':condition=(f"u.created_at>=to_timestamp({range_start_epoch}) "
-            f"AND u.created_at<LEAST(to_timestamp({range_end_epoch}),now())")
-        else:condition='u.created_at>=to_timestamp(0) AND u.created_at<=now()'
-        columns=[]
-        if 'tokens' in metrics:
-            columns.extend([
-                "coalesce(sum(u.input_tokens),0)::bigint AS ordinary_input_tokens",
-                "coalesce(sum(u.cache_read_tokens),0)::bigint AS cache_read_tokens",
-                "coalesce(sum(u.cache_creation_tokens),0)::bigint AS cache_write_tokens",
-                "coalesce(sum(u.input_tokens::bigint+u.cache_read_tokens+u.cache_creation_tokens),0)::bigint AS input_tokens",
-                "coalesce(sum(u.output_tokens),0)::bigint AS output_tokens",
-                "coalesce(sum(u.input_tokens::bigint+u.cache_read_tokens+u.cache_creation_tokens+u.output_tokens),0)::bigint AS total_tokens",
-            ])
-        if 'usd' in metrics:columns.append("coalesce(sum(u.actual_cost),0)::numeric::text AS usd_amount")
-        ctes.append("usage AS (SELECT b.subject,b.binding_available,"+','.join(columns)+
-            " FROM bound b LEFT JOIN bot_diagnostics.allowed_tokens u ON u.subject=b.subject AND "+condition+
-            " GROUP BY b.subject,b.binding_available)")
-        def items(name,fields,order):
-            predicate=''
-            if rank:
-                positive='total_tokens>0' if name=='token_items' else 'usd_amount::numeric>0'
-                predicate=' WHERE binding_available AND '+positive
-            return (f"coalesce((SELECT json_agg(x) FROM (SELECT subject,binding_available,{fields} FROM usage"
-                f"{predicate} ORDER BY {order},subject LIMIT 10) x),'[]'::json)")
-        tokens="'[]'::json"
-        usd="'[]'::json"
-        if 'tokens' in metrics:
-            tokens=items('token_items','ordinary_input_tokens,cache_read_tokens,cache_write_tokens,input_tokens,output_tokens,total_tokens','total_tokens DESC')
-        if 'usd' in metrics:
-            usd=items('usd_items','usd_amount','usd_amount::numeric DESC')
-        data=self.sql('WITH '+','.join(ctes)+" SELECT json_build_object('token_items',"+tokens+
-            ",'usd_items',"+usd+")")
+        from diagnostics.protocol import validate
+        params=dict(op='member_usage',target=target,metrics=metrics,period=period,window_minutes=window,rank=rank)
+        if period=='range':params.update(range_start_epoch=range_start_epoch,range_end_epoch=range_end_epoch)
+        validate(params)
+        subjects=[target] if isinstance(target,str) else target
+        selector='TRUE' if target=='all' else 'u.subject IN ('+','.join("'"+x+"'" for x in subjects)+')'
+        if period=='today':start="date_trunc('day', now() AT TIME ZONE 'Asia/Shanghai') AT TIME ZONE 'Asia/Shanghai'"
+        elif period=='window':start=f"now()-interval '{window} minutes'"
+        elif period=='range':start=f'to_timestamp({range_start_epoch})'
+        else:start='to_timestamp(0)'
+        end=f'LEAST(to_timestamp({range_end_epoch}), now())' if period=='range' else 'now()'
+        def items(fields, order, predicate):
+            where=(' WHERE binding_available AND '+predicate) if rank else ''
+            return f"coalesce((SELECT json_agg(x) FROM (SELECT subject,binding_available,{fields} FROM usage{where} ORDER BY {order},subject LIMIT 10) x),'[]'::json)"
+        data=self.cpr_sql(f"""
+            WITH bounds AS (
+                SELECT {start} AS requested_start, {end} AS requested_end, available_since
+                FROM wechat_cpr.coverage
+            ), usage AS (
+                SELECT u.* FROM bounds t CROSS JOIN LATERAL
+                    wechat_cpr.usage(t.requested_start,t.requested_end) u WHERE {selector}
+            )
+            SELECT json_build_object('source','cpr',
+                'token_items',{items('total_tokens','total_tokens DESC','total_tokens>0') if 'tokens' in metrics else "'[]'::json"},
+                'usd_items',{items('usd_amount,cost_incomplete,cost_estimated','usd_amount::numeric DESC NULLS LAST',"(usd_amount::numeric>0 OR cost_incomplete)") if 'usd' in metrics else "'[]'::json"},
+                'covered_since',extract(epoch FROM t.available_since)::bigint,
+                'coverage',CASE WHEN t.requested_end <= t.available_since THEN 'unavailable'
+                   WHEN t.requested_start < t.available_since AND '{period}' <> 'all' THEN 'partial' ELSE 'available' END)
+            FROM bounds t
+        """)
         data.update(period=period,window_minutes=window if period=='window' else None,rank=rank)
         if period=='range':data.update(range_start_epoch=range_start_epoch,range_end_epoch=range_end_epoch)
         return data

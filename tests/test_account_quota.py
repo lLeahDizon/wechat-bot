@@ -443,12 +443,12 @@ class QuotaBoundaryTests(unittest.TestCase):
             with self.assertRaises(Rejected):
                 validate({"op": "account_quota", **extra})
         reader = Sources()
-        with patch.object(reader, "sql", return_value=[row(), row()]) as sql:
+        with patch.object(reader, "cpr_sql", return_value=dict(row(), eligible_records=1)) as sql:
             data = reader.execute({"op": "account_quota"})
         self.assertEqual(data["status"], "ok")
         statement = sql.call_args.args[0]
-        self.assertIn("bot_diagnostics.account_quota", statement)
-        self.assertIn("ORDER BY record_order", statement)
+        self.assertIn("wechat_cpr.quota", statement)
+        self.assertEqual(len(data["accounts"]), 1)
         self.assertNotIn("public.accounts", statement)
         self.assertNotIn("credentials", statement)
 

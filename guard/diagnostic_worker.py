@@ -4,6 +4,7 @@ from pathlib import Path
 import sys
 
 from .controller import diagnose
+from .model import MODEL_BASES
 
 
 def main():
@@ -11,7 +12,7 @@ def main():
     if len(raw)>128*1024:raise ValueError('input_limit')
     request=json.loads(raw)
     if (not isinstance(request,dict) or set(request)!={'data','key_file','api_base'}
-        or not isinstance(request['data'],dict) or request['api_base']!='https://api.apiroute.asia/v1'):
+        or not isinstance(request['data'],dict) or request['api_base'] not in MODEL_BASES):
         raise ValueError('invalid_worker_request')
     result,usages,evidence=diagnose(request['data'],Path(request['key_file']),request['api_base'])
     sys.stdout.write(json.dumps({'result':result,'usages':usages,'evidence':evidence},ensure_ascii=False))
