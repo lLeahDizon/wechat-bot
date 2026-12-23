@@ -3,6 +3,69 @@ import re
 
 from diagnostics.protocol import SUBJECT_RE
 
+# Keep the existing personal lookup separate. Only this aggregate can see
+# unbound keys, and it never returns a key reference or an unbound row.
+RANKING_SQL = """
+CREATE OR REPLACE FUNCTION wechat_cpr.ranking(p_start timestamptz, p_end timestamptz)
+RETURNS json LANGUAGE sql STABLE STRICT SECURITY DEFINER
+SET search_path=pg_catalog,pg_temp AS $ranking$
+    WITH bounds AS (
+        -- A deleted key's retained usage can predate every surviving key.
+        SELECT greatest(least((SELECT min(created_at) FROM public.client_api_keys),
+                              (SELECT min(started_at) FROM public.request_analytics_facts)),
+                        now()-make_interval(days=>coalesce(
+                            (SELECT usage_retention_days::integer FROM public.runtime_settings LIMIT 1),31)))
+               AS available_since
+    ), totals AS (
+        SELECT r.client_api_key_ref,coalesce(sum(r.total_tokens),0)::bigint AS total_tokens,
+               sum(r.cost_amount) FILTER (WHERE r.cost_currency='USD') AS usd_amount,
+               coalesce(bool_or(r.total_tokens>0 AND
+                   (r.cost_currency IS DISTINCT FROM 'USD' OR r.cost_amount IS NULL)),false) AS cost_incomplete,
+               coalesce(bool_or(r.cost_source='calculated' AND r.cost_currency='USD'),false) AS cost_estimated
+        FROM public.request_analytics_facts r CROSS JOIN bounds t
+        WHERE r.started_at>=greatest(p_start,t.available_since) AND r.started_at<least(p_end,now())
+          AND r.client_api_key_ref ~ '[^[:space:]]'
+        GROUP BY r.client_api_key_ref
+    ), ranked AS (
+        SELECT b.subject,t.total_tokens,t.usd_amount,t.cost_incomplete,t.cost_estimated,
+               rank() OVER (ORDER BY t.total_tokens DESC) AS token_rank,
+               CASE WHEN t.usd_amount>0 THEN rank() OVER (ORDER BY t.usd_amount DESC NULLS LAST) END AS usd_rank
+        FROM totals t LEFT JOIN wechat_cpr.bindings b ON b.key_ref=t.client_api_key_ref
+    ), members AS (
+        SELECT r.* FROM ranked r JOIN wechat_cpr.subjects s USING(subject) WHERE s.available
+    )
+    SELECT json_build_object(
+        'source','cpr','as_of',floor(extract(epoch FROM now()))::bigint,
+        'covered_since',extract(epoch FROM t.available_since)::bigint,
+        'coverage',CASE WHEN p_end<=t.available_since THEN 'unavailable'
+                        WHEN p_start<t.available_since THEN 'partial' ELSE 'available' END,
+        'token_items',ARRAY(
+            SELECT json_build_object('subject',subject,'binding_available',true,
+                                     'total_tokens',total_tokens,'global_rank',token_rank)
+            FROM members WHERE total_tokens>0 ORDER BY token_rank,subject LIMIT 10),
+        'usd_items',ARRAY(
+            SELECT json_build_object('subject',subject,'binding_available',true,
+                                     'usd_amount',usd_amount::text,'global_rank',usd_rank,
+                                     'cost_incomplete',cost_incomplete,'cost_estimated',cost_estimated)
+            FROM members WHERE usd_amount>0 OR cost_incomplete
+            ORDER BY usd_rank NULLS LAST,subject LIMIT 10),
+        'other_totals',(
+            SELECT json_build_object('total_tokens',coalesce(sum(total_tokens),0)::bigint,
+                                     'usd_amount',sum(usd_amount)::text,
+                                     'cost_incomplete',coalesce(bool_or(cost_incomplete),false),
+                                     'cost_estimated',coalesce(bool_or(cost_estimated),false))
+            FROM ranked WHERE subject IS NULL))
+    FROM bounds t
+$ranking$;
+REVOKE ALL ON FUNCTION wechat_cpr.ranking(timestamptz,timestamptz) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION wechat_cpr.ranking(timestamptz,timestamptz) TO wechat_cpr_ro;
+"""
+
+
+def ranking_upgrade_sql():
+    """Add the ranking function to an existing installation without rebinding keys."""
+    return "BEGIN; SET LOCAL lock_timeout='1s'; SET LOCAL statement_timeout='8s';\n" + RANKING_SQL + "COMMIT;\n"
+
 
 def setup_sql(bindings, account, password):
     if (not bindings or len(set(bindings.values())) != len(bindings)
@@ -49,6 +112,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $usag
 $usage$;
 REVOKE ALL ON FUNCTION wechat_cpr.usage(timestamptz,timestamptz) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION wechat_cpr.usage(timestamptz,timestamptz) TO wechat_cpr_ro;
+{RANKING_SQL}
 CREATE VIEW wechat_cpr.quota AS
 SELECT 1 AS record_order,1 AS eligible_records,1 AS identity_count,0 AS unidentified_records,
        CASE WHEN a.plan_type IN ('free','go','plus','prolite','pro','promax','team','business','enterprise')

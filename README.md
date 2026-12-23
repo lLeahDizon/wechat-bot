@@ -17,10 +17,34 @@ The Native WeChat adapter under `vendor/astrbot_plugin_wechat_native` is vendore
 
 CPR can supply model responses and the group’s member usage and account quota.
 The model receives its own runtime Key, and public search keeps its separate
-credential. The CPR query role receives SELECT on anonymous views only.
-An operator provisions the views with private, pinned CPR IDs using
+credential. The CPR query role can read limited views and call fixed aggregate
+functions. An operator provisions them with private, pinned CPR IDs using
 `admin/provision_cpr.py`. Historical answers cover CPR records within its
 configured retention, and fees may include estimates or missing prices.
+
+## Group usage rankings
+
+Mention the bot and ask for `Token排行` or `费用排行` to get both boards for
+today in Beijing time, or include a date or range. Each board shows up to ten
+eligible members. The number in parentheses ranks that member among all keys
+with usage for the same metric and period, including service keys and retained
+records for deleted keys. Ties use the original totals before display rounding
+and share a place (1, 1, 3). Fees use priced USD amounts. Unpriced usage gets
+a warning and no fee rank when the amount is unknown.
+
+The final two totals cover keys outside the complete binding list. A member
+outside the top ten or with a disabled binding stays out of those totals.
+Records without a usable key reference are excluded. The bot receives no
+individual entries for unbound keys. Personal queries still use the original
+member lookup.
+
+For an existing CPR installation, apply the SQL returned by
+`admin.provision_cpr.ranking_upgrade_sql()` as the provisioning owner before
+loading the updated query service and bot. The script adds the ranking function
+without recreating roles or bindings. Fresh installs use `setup_sql()`.
+To run the database tests with a cached `postgres:18-bookworm` image, use
+`BOT_TEST_POSTGRES=1 python3 -B -m unittest discover -s tests`. The tests create
+and remove a separate container with networking disabled.
 
 ## Source synchronization
 

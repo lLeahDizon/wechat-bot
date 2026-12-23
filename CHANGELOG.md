@@ -2,6 +2,11 @@
 
 User-facing bot changes are recorded here in reverse chronological order. Dates use `YYYY-MM-DD`.
 
+## 2026-12-15
+
+- Show each member's CPR-wide place on both the Token and fee boards for the requested period. Equal totals share a place.
+- End ranking replies with the combined Token and USD usage of unbound keys. All member bindings are excluded, including those outside the top ten.
+
 ## 2026-12-14
 
 - Moved model replies, member Token and cost rankings, and single-account quota snapshots to CPR. Public web search retains its separate gateway credential.

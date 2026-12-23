@@ -127,12 +127,19 @@ async def check():
     'usd_items':[{'subject':subject,'binding_available':True,'usd_amount':amounts[subject]} for subject in subjects] if 'usd' in request.get('metrics',[]) else []}
    if request['period']=='range':
     data.update(range_start_epoch=request['range_start_epoch'],range_end_epoch=request['range_end_epoch'])
+   if data['rank']:
+    data.update(source='cpr',coverage='available',as_of=int(time.time()),
+                other_totals={'total_tokens':3000,'usd_amount':'0.75'})
+    for field,order in [('token_items',['flower',owner_target,'gentle']),('usd_items',[owner_target,'flower','gentle'])]:
+     data[field].sort(key=lambda item:order.index(item['subject']))
+     for rank,item in enumerate(data[field],2):item['global_rank']=rank
    return evidence('member_usage',data)
   m.QueryBudget=lambda:types.SimpleNamespace(query=fake_query)
   await guard.guard_message(E('我的用量','frame-million-usage'))
   assert len(rendered)==1 and '合计 100 Token' in rendered[0]
   await guard.guard_message(E('Token和美元额度一起排行','frame-usage-rank'))
   assert len(rendered)==2 and 'example_person_b' in rendered[1] and '12.34 µUSD' in rendered[1]
+  assert '（总榜第2）' in rendered[1] and rendered[1].endswith('Token  3.00 K\n费用   $0.75')
   await guard.guard_message(E('评论群成员之间今天Token和费用用量趋势','frame-usage-comment'))
   assert len(rendered)==3 and '数据趋势：' in rendered[2] and '不代表工作量、效率或工作表现' in rendered[2]
   await guard.guard_message(E('查example_person_b2026年11月5日Token和费用','frame-usage-date'))

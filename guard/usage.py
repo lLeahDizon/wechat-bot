@@ -266,6 +266,69 @@ def _period_label(data):
     return '北京时间'+first.strftime('%Y-%m-%d %H:%M:%S')+'至'+last.strftime('%Y-%m-%d %H:%M:%S')
 
 
+def _cpr_fee(item):
+    value=item.get('usd_amount')
+    if value is None:return '费用未知' if item.get('cost_incomplete') else '$0.00'
+    suffix=('（部分记录未定价）' if item.get('cost_incomplete') else
+            '（含估算）' if item.get('cost_estimated') else '')
+    return _amount(value)+suffix
+
+
+def _ranking_tokens(value):
+    # The heading already supplies the unit.
+    return format_token_quantity(value).removesuffix(' Token')
+
+
+def _cpr_ranking(data,period,names,commentary):
+    at=datetime.datetime.fromtimestamp(data['as_of'],BJT)
+    if data['period']=='today':
+        title='今日用量排行'
+        interval=at.strftime('%m-%d 00:00 至 %H:%M（北京时间）')
+    else:
+        title='用量排行'
+        interval=period+' · 截至'+at.strftime('北京时间%m-%d %H:%M')
+    lines=['📊 '+title,interval]
+    if data['coverage']=='partial':
+        since=datetime.datetime.fromtimestamp(data['covered_since'],BJT).strftime('%Y-%m-%d %H:%M')
+        lines.append('仅覆盖北京时间 '+since+' 起的 CPR 记录。')
+    tokens=data['token_items'][:10]
+    fees=data['usd_items'][:10]
+    for heading,rows,is_fee in [('🏆 Token 用量排行',tokens,False),('💰 费用消耗排行',fees,True)]:
+        lines.extend(['',heading])
+        if not rows:
+            lines.append('暂无已计价费用。' if is_fee else '暂无已记录用量。')
+        previous=position=0
+        for index,row in enumerate(rows,1):
+            if not isinstance(row,dict) or row.get('binding_available') is not True:
+                raise ValueError('invalid_ranking_member')
+            subject=row['subject']
+            label=names.get(subject)
+            if not isinstance(label,str) or not label:
+                return '排行榜成员显示映射不完整，本次不显示个人数据。'
+            rank=row['global_rank']
+            if is_fee and ('usd_amount' not in row or (row['usd_amount'] is None and rank is not None)):
+                raise ValueError('invalid_ranked_amount')
+            amount=_cpr_fee(row) if is_fee else _ranking_tokens(row['total_tokens'])
+            if rank is None and is_fee and row.get('cost_incomplete'):
+                lines.append(f'— {label}（总榜未知） {amount}')
+                continue
+            if type(rank) is not int or rank<1 or rank<previous:
+                raise ValueError('invalid_global_rank')
+            # Use unrounded ties from the full ranking, even when amounts look identical.
+            if rank!=previous:
+                position=index
+                previous=rank
+            lines.append(f'{position}. {label}（总榜第{rank}） {amount}')
+    if commentary:
+        lines.append(_usage_comment(tokens,fees,names))
+    other=data['other_totals']
+    if not isinstance(other,dict) or 'usd_amount' not in other:
+        raise ValueError('invalid_other_totals')
+    lines.extend(['','📦 其他 Key 消耗合计','Token  '+_ranking_tokens(other['total_tokens']),
+                  '费用   '+_cpr_fee(other).removeprefix('费用')])
+    return '\n'.join(lines)
+
+
 def format_member_usage(result,tone='default',unit='auto',names=None,commentary=False):
     if not isinstance(result,dict) or result.get('state')!='ok':
         return '暂时没有取得可核对的用量，请稍后再查；本次不猜测数字。'
@@ -277,16 +340,15 @@ def format_member_usage(result,tone='default',unit='auto',names=None,commentary=
     if cpr and data.get('coverage')=='unavailable':
         return period+'超出 CPR 可查询的记录范围。'
     def fee(item):
-        if not cpr:return _amount(item.get('usd_amount'))
-        value=item.get('usd_amount')
-        if value is None:return '费用未知' if item.get('cost_incomplete') else '$0.00'
-        suffix=('（部分记录未定价）' if item.get('cost_incomplete') else
-                '（含估算）' if item.get('cost_estimated') else '')
-        return _amount(value)+suffix
+        return _cpr_fee(item) if cpr else _amount(item.get('usd_amount'))
     ranking=data.get('rank') is True
     token_items=data.get('token_items',[]);usd_items=data.get('usd_items',[])
     if not isinstance(token_items,list) or not isinstance(usd_items,list):
         return '统计结果格式异常，本次不提供数字。'
+    if cpr and ranking:
+        try:return _cpr_ranking(data,period,names or {},commentary)
+        except (KeyError,TypeError,ValueError,OverflowError,OSError):
+            return '排行数据不完整，本次不提供未经核实的数字。'
     if not ranking and not token_items and not usd_items:
         return '当前没有可核对的授权用量数据，请联系管理员确认成员关联。'
     tone_lead='查到啦，' if tone=='gentle' else '按实际计量记录看：' if tone=='sharp' else ''
@@ -301,7 +363,7 @@ def format_member_usage(result,tone='default',unit='auto',names=None,commentary=
                 lines.extend(rendered)
             except (TypeError,ValueError):return 'Token统计格式异常，本次不提供未经核实的数字。'
         else:lines.append('暂无已记录用量。')
-        lines.append('CPR费用排行（按已计价金额）：' if cpr else 'Sub2API美元额度消耗排行：')
+        lines.append('Sub2API美元额度消耗排行：')
         fee_rows=[item for item in usd_items[:10] if item.get('binding_available')]
         if not fee_rows:lines.append('暂无实际扣费记录。')
         for index,item in enumerate(fee_rows,1):

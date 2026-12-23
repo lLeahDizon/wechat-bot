@@ -103,13 +103,16 @@ class ProtocolTests(unittest.TestCase):
         with patch.object(source,'cpr_sql',return_value=result) as query:
             data=source.member_usage('all',['tokens','usd'],'today',15,True)
         sql=query.call_args.args[0]
-        for part in ('wechat_cpr.usage(t.requested_start,t.requested_end)',
-                     "AT TIME ZONE 'Asia/Shanghai'",'cost_incomplete'):
+        for part in ('wechat_cpr.ranking(', "AT TIME ZONE 'Asia/Shanghai'"):
             self.assertIn(part,sql)
         self.assertNotIn('bot_diagnostics',sql)
+        self.assertNotIn('public.',sql)
         self.assertEqual(data['period'],'today')
         with patch.object(source,'cpr_sql',return_value=result) as query:
             data=source.member_usage('flower',['tokens','usd'],'range',15,False,1793510400,1793770000)
+        self.assertIn('wechat_cpr.usage(t.requested_start,t.requested_end)',query.call_args.args[0])
+        self.assertIn('cost_incomplete',query.call_args.args[0])
+        self.assertNotIn('wechat_cpr.ranking',query.call_args.args[0])
         self.assertIn('to_timestamp(1793510400)',query.call_args.args[0])
         self.assertIn('to_timestamp(1793770000)',query.call_args.args[0])
         self.assertEqual(data['range_start_epoch'],1793510400)

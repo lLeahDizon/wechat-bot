@@ -250,17 +250,27 @@ class Sources:
         params=dict(op='member_usage',target=target,metrics=metrics,period=period,window_minutes=window,rank=rank)
         if period=='range':params.update(range_start_epoch=range_start_epoch,range_end_epoch=range_end_epoch)
         validate(params)
-        subjects=[target] if isinstance(target,str) else target
-        selector='TRUE' if target=='all' else 'u.subject IN ('+','.join("'"+x+"'" for x in subjects)+')'
         if period=='today':start="date_trunc('day', now() AT TIME ZONE 'Asia/Shanghai') AT TIME ZONE 'Asia/Shanghai'"
         elif period=='window':start=f"now()-interval '{window} minutes'"
         elif period=='range':start=f'to_timestamp({range_start_epoch})'
         else:start='to_timestamp(0)'
         end=f'LEAST(to_timestamp({range_end_epoch}), now())' if period=='range' else 'now()'
-        def items(fields, order, predicate):
-            where=(' WHERE binding_available AND '+predicate) if rank else ''
-            return f"coalesce((SELECT json_agg(x) FROM (SELECT subject,binding_available,{fields} FROM usage{where} ORDER BY {order},subject LIMIT 10) x),'[]'::json)"
-        data=self.cpr_sql(f"""
+        if rank:
+            data=self.cpr_sql(f"SELECT wechat_cpr.ranking({start},{end})")
+            if period=='all' and data['coverage']=='partial':
+                data['coverage']='available'
+        else:
+            data=self._member_totals(target,metrics,period,start,end)
+        data.update(period=period,window_minutes=window if period=='window' else None,rank=rank)
+        if period=='range':data.update(range_start_epoch=range_start_epoch,range_end_epoch=range_end_epoch)
+        return data
+
+    def _member_totals(self,target,metrics,period,start,end):
+        subjects=[target] if isinstance(target,str) else target
+        selector='u.subject IN ('+','.join("'"+x+"'" for x in subjects)+')'
+        def items(fields,order):
+            return f"coalesce((SELECT json_agg(x) FROM (SELECT subject,binding_available,{fields} FROM usage ORDER BY {order},subject LIMIT 10) x),'[]'::json)"
+        return self.cpr_sql(f"""
             WITH bounds AS (
                 SELECT {start} AS requested_start, {end} AS requested_end, available_since
                 FROM wechat_cpr.coverage
@@ -269,16 +279,13 @@ class Sources:
                     wechat_cpr.usage(t.requested_start,t.requested_end) u WHERE {selector}
             )
             SELECT json_build_object('source','cpr',
-                'token_items',{items('total_tokens','total_tokens DESC','total_tokens>0') if 'tokens' in metrics else "'[]'::json"},
-                'usd_items',{items('usd_amount,cost_incomplete,cost_estimated','usd_amount::numeric DESC NULLS LAST',"(usd_amount::numeric>0 OR cost_incomplete)") if 'usd' in metrics else "'[]'::json"},
+                'token_items',{items('total_tokens','total_tokens DESC') if 'tokens' in metrics else "'[]'::json"},
+                'usd_items',{items('usd_amount,cost_incomplete,cost_estimated','usd_amount::numeric DESC NULLS LAST') if 'usd' in metrics else "'[]'::json"},
                 'covered_since',extract(epoch FROM t.available_since)::bigint,
                 'coverage',CASE WHEN t.requested_end <= t.available_since THEN 'unavailable'
                    WHEN t.requested_start < t.available_since AND '{period}' <> 'all' THEN 'partial' ELSE 'available' END)
             FROM bounds t
         """)
-        data.update(period=period,window_minutes=window if period=='window' else None,rank=rank)
-        if period=='range':data.update(range_start_epoch=range_start_epoch,range_end_epoch=range_end_epoch)
-        return data
 
     def connectivity(self):
         # A child deadline also bounds DNS resolution, which socket timeouts do
