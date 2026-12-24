@@ -2,6 +2,10 @@
 
 User-facing bot changes are recorded here in reverse chronological order. Dates use `YYYY-MM-DD`.
 
+## Unreleased
+
+- Allow pypdf 7 for public PDF research when running AstrBot 4.30.5.
+
 ## 2026-12-24
 
 - Preserve safe, fixed logging fields required by AstrBot 4.30 while continuing to redact messages, paths and context.
