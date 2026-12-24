@@ -4,6 +4,7 @@ User-facing bot changes are recorded here in reverse chronological order. Dates 
 
 ## 2026-12-15
 
+- Switched shared model requests and weekly summaries to `gpt-6-luna`. Standalone search retains `gpt-6.1-sol`. Both request `medium` reasoning.
 - Added on-demand AIHOT briefs with developer highlights, original links and 15-minute group follow-ups. Only deeper questions use model analysis.
 - Show verified upcoming extra Codex resets and same-day manual card announcements alongside account quota. Omit unknown card counts and keep normal quota replies available during feed outages.
 

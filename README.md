@@ -120,11 +120,12 @@ past state. Existing member usage date ranges and accounting remain unchanged.
 
 The production diagnostic entry uses a disposable worker with a hard 60-second parent
 timeout, at most ten fixed queries and four model calls, including follow-up planning.
-Other workflow budgets stay independent. Shared Responses requests and public search
-requests use `gpt-6.1-sol` with `high` reasoning; server-side mapping still selects the
-effective upstream model. No paid synthetic probe is required for deployment: payload
-contracts and existing metered high-effort records establish compatibility evidence;
-actual group acceptance is recorded separately. A killed in-flight request may still be
+Other workflow budgets stay independent. Shared Responses requests, including
+weekly summaries and AIHOT analysis, use `gpt-6-luna` with `medium` reasoning.
+Standalone web searches use `gpt-6.1-sol` with `medium` reasoning on a separate
+gateway. Server-side routing determines the actual upstream model. Verify it
+against request records when testing a real mention. Local replies and initial
+AIHOT briefs do not invoke either model. A killed in-flight request may still be
 charged upstream, and its final usage is unavailable to this worker.
 
 Implementation checkpoint `botReadonlyRisk20261120`: source delivery target is `main`

@@ -1,12 +1,11 @@
 import io
 import json
 from pathlib import Path
-import sqlite3
 import tempfile
 import unittest
 import urllib.error
 
-from guard.core import Engine, Incoming, DAY, PRIVATE, OUT_OF_SCOPE, unsafe, public_snapshot
+from guard.core import Engine, Incoming, DAY, OUT_OF_SCOPE, unsafe, public_snapshot
 from guard.model import call, payload, parse_response, ModelFailure
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -77,6 +76,15 @@ class PolicyTests(unittest.TestCase):
         self.engine.db.close()
         self.engine = Engine(self.config, self.faq, self.root/'state.db', self.snapshot, lambda: self.now)
         self.assertIsNone(self.engine.prepare(event).reply)
+
+    def test_model_question_reports_shared_model_and_separate_search_locally(self):
+        decision = self.engine.prepare(self.event('你用的什么模型'))
+        self.assertEqual(decision.reference, 'model_reasoning')
+        self.assertIsNone(decision.model_input)
+        request = payload({})
+        self.assertIn(request['model'], decision.reply)
+        self.assertIn(request['reasoning']['effort'], decision.reply)
+        self.assertIn('gpt-6.1-sol', decision.reply)
 
     def test_faq_and_status_do_not_call_model(self):
         for text in ['api地址是什么', '服务状态', '帮助']:
@@ -211,7 +219,7 @@ class PolicyTests(unittest.TestCase):
 class TransportTests(unittest.TestCase):
     def test_fixed_model_effort_no_tools_store_or_server_context(self):
         value = payload({'question':'api如何配置'})
-        self.assertEqual(value['model'], 'gpt-6.1-sol')
+        self.assertEqual(value['model'], 'gpt-6-luna')
         self.assertEqual(value['reasoning'], {'effort':'medium'})
         self.assertFalse(value['store'])
         self.assertFalse(value['stream'])

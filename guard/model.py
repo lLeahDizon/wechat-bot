@@ -52,7 +52,7 @@ class ModelFailure(Exception):
 
 
 def payload(data: dict) -> dict:
-    return {"model": "gpt-6.1-sol", "reasoning": {"effort": "medium"}, "store": False,
+    return {"model": "gpt-6-luna", "reasoning": {"effort": "medium"}, "store": False,
             "stream": False, "tools": [], "max_output_tokens": 4096,
             "instructions": SYSTEM + "\n" + DIAGNOSTIC_INSTRUCTIONS + ("\n" + INVESTMENT_INSTRUCTIONS + "\n" + INVESTMENT_EVIDENCE_INSTRUCTIONS
                 if data.get("domain") == "investment" else ""),
