@@ -2,6 +2,10 @@
 
 User-facing bot changes are recorded here in reverse chronological order. Dates use `YYYY-MM-DD`.
 
+## 2026-12-24
+
+- Preserve safe, fixed logging fields required by AstrBot 4.30 while continuing to redact messages, paths and context.
+
 ## 2026-12-15
 
 - Switched shared model requests and weekly summaries to `gpt-6-luna`. Standalone search retains `gpt-6.1-sol`. Both request `medium` reasoning.

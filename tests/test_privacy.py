@@ -30,7 +30,32 @@ class PrivacyTests(unittest.TestCase):
     def test_direct_loguru_messages_are_anonymous(self):
         record={'message':'synthetic-private-value','exception':'private exception','extra':{'prompt':'private'}}
         privacy.patch_loguru(record)
-        self.assertEqual(record,{'message':'runtime_event','exception':None,'extra':{}})
+        self.assertEqual(record,{'message':'runtime_event','exception':None,'extra':privacy.format_fields(None)})
+
+    def test_astrbot_queue_formatter_receives_only_safe_fields(self):
+        record=privacy.safe_factory('astrbot',logging.WARNING,'/private/path.py',42,'private text',(),None)
+        for field in ('ansi_prefix','ansi_reset','plugin_tag','short_levelname',
+                      'astrbot_version_tag','source_file','source_line','private_payload'):
+            setattr(record,field,'synthetic-private-value')
+        self.assertTrue(privacy.MetadataOnly().filter(record))
+        formatter=logging.Formatter(
+            '%(ansi_prefix)s%(plugin_tag)s %(short_levelname)s%(astrbot_version_tag)s '
+            '%(source_file)s:%(source_line)d %(message)s%(ansi_reset)s')
+        output=formatter.format(record)
+        self.assertIn('[AstrBot] WARNING runtime:0 runtime_event',output)
+        self.assertNotIn('synthetic-private-value',output)
+        self.assertNotIn('private text',output)
+        self.assertFalse(hasattr(record,'private_payload'))
+
+    def test_loguru_formatter_fields_are_safe_and_complete(self):
+        record={'message':'private text','exception':'private exception',
+                'extra':{'plugin_tag':'private name','source_file':'private path'}}
+        privacy.patch_loguru(record)
+        rendered=('{extra[plugin_tag]} {extra[short_levelname]}{extra[astrbot_version_tag]} '
+                  '{extra[source_file]}:{extra[source_line]} {message}').format(**record)
+        self.assertNotIn('private',rendered)
+        self.assertEqual(record['extra']['source_line'],0)
+        self.assertIsNone(record['exception'])
 
     def test_extra_fields_are_filtered_after_record_creation(self):
         record=privacy.safe_factory('astrbot',logging.ERROR,'',0,'private',(),None)
