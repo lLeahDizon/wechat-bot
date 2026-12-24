@@ -160,9 +160,9 @@ class QuotaSnapshotTests(unittest.TestCase):
         text = format_account_quota(result([second, first]), now=NOW)
         self.assertIn("重置机会：3次", text)
         first["reset_credit_snapshot_present"] = False
-        self.assertIn("重置机会：暂无法确认", format_account_quota(result([second, first]), now=NOW))
+        self.assertNotIn("重置机会", format_account_quota(result([second, first]), now=NOW))
         first["record_order"] = 2
-        self.assertIn("重置机会：暂无法确认", format_account_quota(result([second, first]), now=NOW))
+        self.assertNotIn("重置机会", format_account_quota(result([second, first]), now=NOW))
 
     def test_matching_reset_cache_discloses_absence_of_timestamp_and_minute_expiry(
         self,
@@ -184,7 +184,7 @@ class QuotaSnapshotTests(unittest.TestCase):
         for item in rows:
             item["reset_credit_snapshot_present"] = True
             item["reset_credit_expirations"][0] = stamp(NOW - 1)
-        self.assertIn("重置机会：暂无法确认", format_account_quota(result(rows), now=NOW))
+        self.assertNotIn("重置机会", format_account_quota(result(rows), now=NOW))
         zero = format_account_quota(result([row(count=0), row(count=0)]), now=NOW)
         self.assertIn("重置机会：0次", zero)
 

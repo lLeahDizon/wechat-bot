@@ -22,6 +22,32 @@ functions. An operator provisions them with private, pinned CPR IDs using
 `admin/provision_cpr.py`. Historical answers cover CPR records within its
 configured retention, and fees may include estimates or missing prices.
 
+## AIHOT group briefs
+
+In the configured group, mention the bot from the member list and ask
+`今天 AI 圈有啥`, `这周 Codex 更新了什么`, `现在最热的 AI 事件`, or `AI 日报`.
+This integration is for internal, noncommercial group discussion. It does
+not publish news on a schedule. The first reply uses the [AIHOT API](https://aihot.news/agent)
+and local selection only. It shows up to three original summaries with sources
+and Beijing timestamps, prioritizing developer news for general questions.
+Ask for a specific count to get up to six. Today starts at Beijing midnight,
+recent means the last 24 hours, and daily reports show the actual issue date.
+Keyword search covers seven days. If a regular search has no usable results,
+the bot may label and show results from official public feeds. Naming AIHOT
+explicitly restricts the answer to AIHOT.
+
+Mention the bot again with `第 2 条原文` to get the source link, or ask
+`第 2 条值得升级吗` for analysis. Numbering refers to a successfully sent brief
+and stays in memory for 15 minutes. A quoted brief takes priority, then the
+asker's latest brief, then a single unambiguous brief in the group. Quote the
+original message when several briefs are active. Expired or missing references
+need a new title or brief. Restarting the plugin clears these associations.
+
+Only deeper questions can request official sources and model analysis. The
+news route passes fixed product keywords to search and public evidence to the
+model. Group messages, code, member details and credentials stay out of those
+requests. Treat missing official evidence as a limitation of the analysis.
+
 ## Group usage rankings
 
 Mention the bot and ask for `Token排行` or `费用排行` to get both boards for
@@ -138,6 +164,19 @@ Preserve Native login/cursor/history/bindings and uncertain-send state when load
 Investment model failures retain only a normalized error code and timestamp in the existing delivery metadata for up to seven days. From the deployed source directory, operators can run `python3 admin/model_failures.py --limit 20` to read them. The output omits message text, sender IDs, and credentials.
 
 ## Upstream account quota
+
+CPR supplies the stored account snapshot. Alongside a successful account
+query the bot checks AIHOT's recent Codex announcements, cached in memory
+for ten minutes. Only explicit team posts qualify. A pending extra reset
+appears until its announced deadline. A confirmed manual reset card appears
+separately on the Beijing calendar day of confirmation. Unclear eligibility
+is labeled. A public announcement cannot establish receipt on any account.
+If the feed fails or lacks applicable evidence, the usual reply stands alone.
+Normal reset times and verified card counts (including zero) remain visible.
+An unavailable card count is omitted. This check uses no model or account
+management API and never redeems a card.
+
+### Sub2API quota view and legacy rollout
 
 True mentions asking `账号用量`, `账号剩余额度`, or `账号重置时间和剩余重置次数`
 use a fixed read-only query. Existing `我的用量`, member aliases, Token/cost queries,

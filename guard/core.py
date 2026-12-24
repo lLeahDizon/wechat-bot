@@ -187,6 +187,7 @@ class Incoming:
     mentioned: bool
     timestamp: float
     from_self: bool = False
+    news_quote: str = ""
 
 
 @dataclass
@@ -212,6 +213,8 @@ class Decision:
     feedback_question: dict | None = None
     admin_request: dict | None = None
     admin_job: str = ''
+    news_query: object | None = None
+    news_stories: tuple = ()
 
 
 class Engine:
@@ -220,6 +223,8 @@ class Engine:
         self.snapshot_path = snapshot_path
         self.contexts: dict[str, tuple[float, list[tuple[str, str]]]] = {}
         self.last_domains = {}
+        from .aihot import Briefs
+        self.briefs = Briefs()
         self.league_catalog = league_catalog or {}
         self.feedback_clarifications = {}
         state_path.parent.mkdir(parents=True, exist_ok=True)
@@ -243,6 +248,7 @@ class Engine:
 
     def purge(self) -> None:
         now = self.clock()
+        self.briefs.purge(now)
         self.contexts = {k: v for k, v in self.contexts.items() if now - v[0] < DAY}
         self.last_domains = {k:v for k,v in self.last_domains.items() if now-v[0]<DAY}
         self.db.execute("DELETE FROM questions WHERE at < ?", (now - DAY,))
@@ -538,6 +544,14 @@ class Engine:
                 decision.model_input={'domain':'general','phase':'question_review','question':review_text,
                     'context':[],'facts':[],'web_urls':[],'diagnostic':False,'tone':'default'}
                 return decision
+        if general and not web_urls and not _SERVICE_TOPIC.search(text):
+            from .aihot import request_for as news_request
+            news = news_request(text, bool(self.briefs.sent), bool(event.news_quote))
+            if news:
+                decision.intent = 'aihot'
+                decision.category = 'news'
+                decision.news_query = news
+                return decision
         usage=clarification=None
         if self.config.get('diagnostics_enabled'):
             from .account_quota import request_for as quota_request
@@ -629,7 +643,7 @@ class Engine:
         return decision
 
     def output_unsafe(self,text,decision):
-        if decision.intent in {'general','question_review','investment'}:
+        if decision.intent in {'general','question_review','investment','aihot'}:
             text=_URL.sub(lambda m:'' if m.group() in decision.public_urls else m.group(),text)
         allowed=decision.public_urls if decision.intent=='investment' else ()
         return unsafe(text,allowed)
@@ -725,6 +739,11 @@ class Engine:
         if status != "replied" or not decision.reply:
             return
         now = self.clock()
+        if decision.intent == 'aihot':
+            if decision.news_stories:
+                self.briefs.remember(now, event.group, decision.subject, decision.reply, decision.news_stories)
+                self.last_domains[decision.subject] = (now, 'aihot_brief')
+            return
         if decision.category=='feedback_clarification' and decision.feedback_question:
             self.feedback_clarifications[decision.subject]=decision.feedback_question
             self.db.execute('INSERT OR REPLACE INTO improvement_open VALUES (?,?,?)',

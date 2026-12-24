@@ -424,8 +424,6 @@ def _account_lines(data, now):
         if credits["expires_at"]:
             credit_line += "；失效：" + "、".join(_brief_time(value, now) for value in credits["expires_at"])
         lines.append(credit_line)
-    else:
-        lines.append("重置机会：暂无法确认（所选缓存无效）")
     points = data.get("points", {})
     sampled = epoch(points.get("sampled_at")) if isinstance(points, dict) else None
     if (isinstance(points, dict) and points.get("state") in {"cached", "stale"}

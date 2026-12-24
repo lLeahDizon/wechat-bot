@@ -4,6 +4,9 @@ User-facing bot changes are recorded here in reverse chronological order. Dates 
 
 ## 2026-12-15
 
+- Added on-demand AIHOT briefs with developer highlights, original links and 15-minute group follow-ups. Only deeper questions use model analysis.
+- Show verified upcoming extra Codex resets and same-day manual card announcements alongside account quota. Omit unknown card counts and keep normal quota replies available during feed outages.
+
 - Show each member's CPR-wide place on both the Token and fee boards for the requested period. Equal totals share a place.
 - End ranking replies with the combined Token and USD usage of unbound keys. All member bindings are excluded, including those outside the top ten.
 

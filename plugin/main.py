@@ -2,12 +2,19 @@ import asyncio
 import json
 import logging
 import time
+from datetime import datetime
 from pathlib import Path
 
 from astrbot.api.event import AstrMessageEvent, MessageChain, filter
 from astrbot.api.star import Context, Star
 
 from diagnostics.client import QueryBudget
+
+from .guard import aihot
+from .guard.account_quota import BJT, advice_answer, format_account_quota
+from .guard.aihot_client import Client as AIHotClient
+from .guard.aihot_client import RESET_PATH
+from .guard.aihot_notices import notices
 
 from .guard.controller import run_isolated as diagnose
 from .guard.core import FAILED, Engine, Incoming, digest, mask_labels, safe_failure_code, unsafe
@@ -48,6 +55,7 @@ class Sub2APIGuard(Star):
         self.league=LeagueKnowledge(STATE.parent/'lol-cache',seed)
         self.model_key = model_key(config['api_base'])
         self.research=PublicResearch(STATE.parent/'public-web-cache',key_file=SEARCH_KEY)
+        self.aihot = AIHotClient()
         self.engine = Engine(config, faq, STATE, SNAPSHOT,league_catalog=seed)
         self.member_locks = {}
         self.processing = asyncio.Semaphore(2)
@@ -97,6 +105,40 @@ class Sub2APIGuard(Star):
             self.engine.purge()
             self._heartbeat()
 
+    async def _news(self, incoming, decision):
+        query = decision.news_query
+        try:
+            if query.kind in {"detail", "analysis"}:
+                previous = self.engine.last_domains.get(decision.subject, (0, ""))[1]
+                story = self.engine.briefs.lookup(
+                    self.engine.clock(), incoming.group, decision.subject, incoming.news_quote, query.index,
+                    previous_brief=previous == 'aihot_brief')
+                if isinstance(story, str):
+                    decision.reply = story
+                    return
+                def analyze(data):
+                    return call(data, self.model_key, self.engine.config["api_base"], timeout=35)
+                response = await asyncio.to_thread(aihot.follow_up, story, query, self.research, analyze)
+            else:
+                response = await asyncio.wait_for(asyncio.to_thread(
+                    aihot.brief, self.aihot, query, decision.question,
+                    datetime.fromtimestamp(self.engine.clock(), BJT), self.research.fetch), timeout=14)
+            decision.reply = response.text
+            decision.news_stories = response.stories
+            decision.public_urls.update(response.urls)
+            if response.usage is not None:
+                self.engine.record_usage(response.usage)
+        except Exception:
+            decision.reply = "本次未能核实 AI 资讯，请稍后再问。"
+            LOGGER.warning("aihot_unavailable")
+
+    async def _quota_notices(self, evidence):
+        try:
+            data = await asyncio.wait_for(asyncio.to_thread(self.aihot.get, RESET_PATH), timeout=2.2)
+            return notices(data, evidence, datetime.fromtimestamp(self.engine.clock(), BJT))
+        except Exception:
+            return ""
+
     @filter.event_message_type(filter.EventMessageType.ALL, priority=10000)
     async def guard_message(self, event: AstrMessageEvent):
         if event.get_platform_name() != 'wechat_native':
@@ -129,10 +171,13 @@ class Sub2APIGuard(Star):
             incoming = Incoming(group=event.get_group_id() or '', sender=event.get_sender_id() or '',
                 message_id=str(event.message_obj.message_id or ''), text=question,
                 mentioned=mentioned, timestamp=float(event.message_obj.timestamp),
-                from_self=event.get_sender_id() == event.get_self_id())
+                from_self=event.get_sender_id() == event.get_self_id(),
+                news_quote=aihot.quoted_digest(raw, event.get_self_id()))
             decision = None
             try:
                 decision = self.engine.prepare(incoming)
+                if decision.news_query:
+                    await self._news(incoming, decision)
                 if (decision.model_input and decision.intent not in {'feedback','question_review'}):
                     adapter=event.adapter
                     try:
@@ -176,7 +221,6 @@ class Sub2APIGuard(Star):
                     decision.evidence_ids.add(evidence['id'])
                     decision.reference=evidence['id']
                     if quota:
-                        from .guard.account_quota import format_account_quota
                         summary=format_account_quota(evidence,decision.tone)
                         if decision.model_input:
                             decision.model_input.update(account_quota_evidence=evidence,quota_summary=summary)
@@ -188,7 +232,6 @@ class Sub2APIGuard(Star):
                 if decision.model_input and not decision.reply:
                     try:
                         if decision.intent=='account_quota':
-                            from .guard.account_quota import advice_answer
                             result,usages=await asyncio.to_thread(advice_answer,decision.model_input,self.model_key,self.engine.config['api_base'])
                             for usage in usages:self.engine.record_usage(usage)
                         elif decision.intent=='feedback':
@@ -232,12 +275,18 @@ class Sub2APIGuard(Star):
                         if decision.intent=='feedback':self.engine.reject_feedback(decision,'verification_unavailable')
                         else:decision.reply, decision.category = FAILED, 'model_failure'
                         LOGGER.warning('model_failure code=' + safe_failure_code(error.code))
+                if (decision.intent == "account_quota" and decision.usage_request and decision.reply
+                        and decision.category in {"usage", "answer"} and evidence.get("state") == "ok"):
+                    notice = await self._quota_notices(evidence)
+                    if notice:
+                        decision.reply += "\n" + notice
                 if not decision.reply:
                     self.engine.mark_delivery(incoming, 'no_reply')
                     event.finish_no_reply()
                     return
                 decision.reply=mask_labels(decision.reply,self.engine.config.get('hidden_label_rules',[]))
                 if self.engine.output_unsafe(decision.reply,decision):
+                    decision.news_stories = ()
                     decision.reply = '答复未通过信息检查，本次不发送详情。请联系管理员核实。'
                 await event.send(MessageChain().message(decision.reply))
                 status = event.adapter.state.message_status(event.message_obj.message_id)
@@ -269,6 +318,7 @@ class Sub2APIGuard(Star):
             except asyncio.CancelledError:
                 pass
         self.engine.contexts.clear()
+        self.engine.briefs.sent.clear()
         self.engine.last_domains.clear()
         self.engine.feedback_clarifications.clear()
         self.engine.db.close()
