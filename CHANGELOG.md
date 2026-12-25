@@ -4,6 +4,8 @@ User-facing bot changes are recorded here in reverse chronological order. Dates 
 
 ## Unreleased
 
+- 家庭作业群单独发布。出题时按场景选择规则，管理员可通过“运行状态”查询版本。原群保持独立。
+
 - Allow pypdf 7 for public PDF research when running AstrBot 4.30.5.
 
 ## 2026-12-24

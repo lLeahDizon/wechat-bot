@@ -1,0 +1,88 @@
+"""Host relay. Only the pinned group is read or sent to. No model-supplied paths or commands."""
+import hashlib,json,time,os,sys,subprocess,datetime,secrets,shutil,re,stat
+from pathlib import Path
+sys.path.insert(0,'/opt/sub2api-wechat-bot/code/admin')
+import native_control as n
+B=json.loads(Path('/etc/homework-bot/binding.json').read_text())
+GROUP=B['group']; assert GROUP.endswith('@chatroom') and B['account']==n.account_id()
+assert GROUP!=json.load(open(n.ROOT/'config/policy.json'))['group_id']
+D=Path('/var/lib/homework-bot')
+STATE=Path('/etc/homework-bot/cursor.json')
+WX=['docker','exec','sub2api-wechat-native']
+def sha(s):return hashlib.sha256(s.encode()).hexdigest()
+def wx(*args):return n.cli(list(args),B['account'],timeout=65)
+def save(p,obj,worker=False):
+ q=p.with_suffix('.'+secrets.token_hex(10))
+ with q.open('x') as f:f.write(json.dumps(obj))
+ if worker:os.chown(q,10002,10002,follow_symlinks=False)
+ q.replace(p)
+def transfer(src,dst,upload):
+ path='/tmp/hw-'+secrets.token_hex(8)
+ if upload:path+='/'+dst
+ try:
+  if upload:
+   subprocess.run(WX+['mkdir','-m','700',path.rsplit('/',1)[0]],check=True)
+   with src.open('rb') as f:subprocess.run(['docker','exec','-i',WX[-1],'sh','-c','cat > "$1"','sh',path],stdin=f,timeout=25,check=True)
+   return wx('messages','send',GROUP,'--file',path,'--idempotency-key','family-'+src.stem)
+  wx('messages','media',GROUP,src,'--output',path,'--wait','32')
+  with dst.open('xb') as f:subprocess.run(WX+['cat',path],stdout=f,timeout=25,check=True)
+  if not 0<dst.stat().st_size<=48*1024**2:raise ValueError()
+  os.chown(dst,10002,10002,follow_symlinks=False)
+ finally:
+  subprocess.run(WX+['rm','-f',path],timeout=8)
+  if upload:subprocess.run(WX+['rmdir',path.rsplit('/',1)[0]],timeout=8)
+def send(p):
+ assert re.fullmatch('[a-f0-9]{32}',p.stem)
+ if p.is_symlink() or p.stat().st_size>40000:raise ValueError()
+ a=json.loads(p.read_text())
+ if 'text' in a:
+  r=wx('messages','send',GROUP,'--text',a['text'][:3500],'--idempotency-key','family-'+p.stem)
+ else:
+  ext=a['ext'];assert ext in ['docx','pdf','xlsx']
+  f=D/'out'/(p.stem+'.'+ext)
+  if not stat.S_ISREG(f.lstat().st_mode) or not 0<f.stat().st_size<45000000:raise ValueError()
+  r=transfer(f,re.sub(r'[^\w-]','',a['name'])[:45]+'.'+ext,True)
+ if r.get('state') not in ('accepted','sent','delivered'):raise RuntimeError('unconfirmed')
+ print('accepted',p.stem[:8],a.get('ext','text'),flush=True)
+ save(D/'receipts'/p.name,{'accepted':time.time()},True)
+ p.unlink()
+ if 'ext' in a:f.unlink(missing_ok=True)
+def receive():
+ state=json.loads(STATE.read_text()) if STATE.exists() else {'at':int(time.time()),'seen':[]}
+ if not STATE.exists():save(STATE,state)
+ batch=[];cursor=None
+ for _ in range(10):
+  a=wx('messages','list',GROUP,'--limit','50',*(['--cursor',cursor] if cursor else []))
+  batch+=a['items'];cursor=a.get('nextCursor')
+  if not cursor or any(v['id'] in state['seen'] for v in a['items']):break
+ for v in sorted(batch,key=lambda v:v['createdAt']):
+  if v['direction']!='incoming' or v['threadId']!=GROUP or not v.get('senderId'):continue
+  ts=datetime.datetime.fromisoformat(v['createdAt'].replace('Z','+00:00')).timestamp()
+  mid=v['id'];key=sha(mid)
+  if ts<state['at'] or mid in state['seen']:continue
+  who=sha(v['senderId']);typ=v['type'];text=(v.get('body') or '')[:10000]
+  if typ in (3,43) or (typ==49 and v.get('appMessageType')==6):
+   dest=D/'inbox'/(key+'.bin')
+   try:
+    dest.unlink(missing_ok=True);transfer(mid,dest,False)
+    text='';typ=3 if typ==3 else 43 if typ==43 else 49
+   except Exception:
+    dest.unlink(missing_ok=True);typ=-1
+  elif typ==1 or (typ==49 and v.get('appMessageType')==57):typ=1
+  else:continue
+  q=v.get('quote') or {}
+  save(D/'inbox'/('%016d-%s.json'%(ts*1000,key)),dict(uid=who,admin=who==B['owner'],ts=ts,key=key,text=text,typ=typ,quote=(q.get('embeddedText') or '')[:3000] if q.get('state')=='embedded' else ''),True)
+  state['seen']=(state['seen']+[mid])[-1200:]
+  state['at']=max(state['at'],ts-300)
+  save(STATE,state)
+if __name__=='__main__':
+ os.umask(0o077)
+ while True:
+  for p in sorted((D/'out').glob('*.json'),key=lambda p:p.stat().st_mtime_ns):
+   try:send(p)
+   except Exception as e:
+    print('send error',type(e).__name__,flush=True)
+    if p.exists():p.rename(p.with_suffix('.failed'))
+  try:receive()
+  except Exception as e:print('receive error',type(e).__name__,flush=True)
+  time.sleep(6)
