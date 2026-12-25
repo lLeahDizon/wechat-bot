@@ -97,3 +97,56 @@ with tempfile.TemporaryDirectory() as tmp:
  assert len(log)==1 and json.loads(log[0].read_text())['reason']=='schedule'
  assert len([p for p in (d/'out').glob('*.json') if '自定义定时任务 Skill' in p.read_text()])==1
  print('PASS: missing skill logged and group alert queued offline')
+ # Real inbox dispatch with a virtual clock and isolated file storage.
+ original='将这几个pdf里的内容整理：分别取每个文档的一页，按照顺序整理出来。'
+ clock=[time.time()]
+ def put(uid,kind=1,text=original):
+  key=w.sha(uid+str(len(sent)))
+  sent.append(key)
+  if kind==49:shutil.copyfile(d/'test.pdf',d/'inbox'/(key+'.bin'))
+  f=d/'inbox'/('%06d.json'%len(sent))
+  w.save(f,dict(uid=uid,typ=kind,key=key,text=text,ts=clock[0],queued=clock[0],admin=False))
+  return f
+ def step(delta=0):
+  clock[0]+=delta
+  jobs={}
+  w.dispatch(jobs,clock[0])
+  for future in jobs.values():future.result(timeout=15)
+ def get(uid):return w.read(d/'users'/uid/'state.json',{})
+ sent=[]
+ with patch.object(w.time,'time',side_effect=lambda:clock[0]), patch.object(w,'model',side_effect=AssertionError('unexpected model')) as model:
+  for uid in ('textfirst','filesfirst','same','batches'):
+   if uid=='filesfirst':
+    for _ in range(5):put(uid,49,'');step()
+    request=put(uid)
+   else:
+    request=put(uid)
+    if uid!='same':step()
+    if uid=='textfirst':step(100)
+    for i in range(5):
+     put(uid,49,'')
+     if uid!='same':step(3 if uid=='batches' else 0)
+    if uid=='same':
+     for _ in range(5):step()
+   step(4)
+   assert request.exists() and not get(uid).get('pdf'),uid
+   step(1)
+   assert not request.exists() and len(get(uid)['pdf']['keys'])==5,uid
+   put(uid,1,'全部是');step()
+   assert len(get(uid)['files'])==1
+  r=put('timeout')
+  put('other',49,'');step()
+  assert r.exists() and len(get('other')['attachments'])==1
+  step(119);assert r.exists()
+  step(1);assert not r.exists() and not get('timeout').get('files')
+  r=put('cancel');step();put('cancel',1,'取消任务');step();step()
+  assert not r.exists() and not get('cancel')['attachments']
+  assert not model.called
+ print('PASS: four arrival orders, confirmation, isolation, cancellation, no fallback after 120s')
+ with patch.object(w,'available',return_value=True),patch.object(w,'obj',side_effect=[{'action':'file'},s,s]),patch.object(w,'build',side_effect=ValueError('overflow')):
+  event=msg('生成一份PDF','trace')
+  w.run(d/'dummy',event)
+  record=w.read(d/'control/events'/(w.sha('event:'+event['key'])[:12]+'.json'),{})
+  assert (record['attachments'],record['route'],record['stage'],record['reason'],record['attempt'])==(0,'generate_pdf','render','overflow',2)
+  assert event['text'] not in str(record)
+ print('PASS: redacted stage, route, attachment count and validation cause')

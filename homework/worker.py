@@ -2,7 +2,7 @@ import os,sys,time,json,re,hashlib,shutil,threading,calendar,datetime,traceback,
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from zoneinfo import ZoneInfo
-import pdf_ops
+import pdf_ops,attachment_wait
 from render import build,media,pic,page
 D=Path(os.getenv('DATA','/data'));TZ=ZoneInfo('Asia/Shanghai')
 from scenes import validate, skill, scenario, RECORDS, ATTACHMENTS, TEMPORARY
@@ -53,26 +53,34 @@ def ask(context,inputs):
  result=obj(RULES+scenario(context, bool(inputs))+skill('grilling')+context,inputs)
  if not result.get('questions') or not result.get('plan'):raise ValueError()
  return result
-def make(tag,context,inputs,ext='docx',monthly=False):
+def make(tag,context,inputs,ext='docx',monthly=False,trace=None):
+ if trace is None:trace={}
+ trace.update(route='generate_'+ext,stage='draft')
  instructions=RULES+scenario(context,bool(inputs),monthly)+skill('schema')
  spec=obj(instructions+'\n按已确认的要求生成完整成品：'+context,inputs)
  for attempt in range(2):
-  if not isinstance(spec.get('pages'),list) or not 0<len(spec['pages'])<=30:raise ValueError()
+  trace.update(stage='validate_pages',attempt=attempt+1)
+  if not isinstance(spec.get('pages'),list) or not 0<len(spec['pages'])<=30:raise ValueError('page_count')
   if monthly:
    if spec.get('subject')!='math' or sum(len(p['items']) for p in spec['pages'])<5 or any(len(p['items'])>5 for p in spec['pages']):raise ValueError()
   path=D/'files'/(tag+'.'+ext)
   try:
+   trace['stage']='render'
    build(spec,path)
    if ext=='xlsx':break
    fail=''
    for i in range(0,len(spec['pages']),4):
     pages=spec['pages'][i:i+4]
     imgs=[pic(page(p).resize((896,1292))) for p in pages]
+    trace['stage']='review'
     qa=obj('你是校对员。独立求解数学题，核查题目、图形和可解性，检查所附排版图的字符、裁切、留白及内容是否符合要求。不要给出答案。只返回{"ok":true,"problem":""}或问题。任务：'+context[-4500:]+'\\n本批页面：'+json.dumps(pages,ensure_ascii=False),imgs)
     if qa.get('ok') is not True:fail=str(qa.get('problem') or '请重新核查');break
    if not fail:break
-  except (ValueError,AssertionError,KeyError,TypeError) as err:fail='版面溢出或格式异常 '+type(err).__name__
+  except (ValueError,AssertionError,KeyError,TypeError) as err:
+   if attempt:raise
+   fail='版面溢出或格式异常 '+type(err).__name__
   if attempt:raise ValueError('qa')
+  trace['stage']='revise'
   spec=obj(instructions+'修订以下试卷，返回完整JSON。校验意见：'+fail+'\n需求：'+context+'\n原稿：'+json.dumps(spec,ensure_ascii=False),inputs)
  name=re.sub(r'[^\w-]','',str(spec.get('name','家庭作业')))[:38] or '家庭作业'
  return path,name,spec
@@ -104,6 +112,8 @@ def available():return Path('/run/cpr.key').exists() and Path('/run/cpr.key').st
 def handle(v):
  uid=v['uid'];p=userdir(uid);t=v['text'].strip();now=time.time()
  h=retain(p,now);tag=v['key'];counter=0
+ trace=v.setdefault('_trace',{})
+ trace.update(route='inbox',stage='receive',attachments=len(h['attachments']))
  def reply(s):
   nonlocal counter
   for i in range(0,len(s),1700):
@@ -117,7 +127,7 @@ def handle(v):
  if h.pop('blocked',False):
   h['attachments'].append(dict(ts=now,typ=-1,key='legacy',label=''))
  if v['typ']!=1:
-  incoming=dict(ts=v['ts'],key=tag,typ=v['typ'],label=v.get('label',''))
+  incoming=dict(ts=v['ts'],received=now,key=tag,typ=v['typ'],label=v.get('label',''))
   slots=h['attachments']
   index=h.pop('replace',None)
   missing=[i for i,a in enumerate(slots) if a['typ']==-1]
@@ -139,6 +149,10 @@ def handle(v):
    reply('已保留本次文件，仍有附件待补发。文件改名时请先发送“替换 编号”。')
   if not any(a['typ']==-1 for a in slots) and h.get('retry_text'):
    t=h.pop('retry_text')
+   if 'queued' in v and attachment_wait.required(t):
+    retry=sha('resume:'+tag)
+    save(D/'inbox'/('%016d-resume-%s.json'%(now*1000,retry)),dict(v,key=retry,text=t,typ=1,queued=now))
+    store();return
    store()
   else:
    store();return
@@ -186,6 +200,15 @@ def handle(v):
   h['retry_text']=t;store()
   reply('第 '+','.join(missing)+' 份下载失败。已保留其他文件和任务，请依次补发失败文件，或先发“替换 编号”。');return
  if not t:return
+ need=attachment_wait.required(t)
+ trace['attachments']=len(h['attachments'])
+ if v.get('timed_out') or (need and len(h['attachments'])<need):
+  trace.update(route='attachment_wait',stage='deadline')
+  incident(tag,'input','incomplete_batch',trace)
+  count=len(h['attachments'])
+  detail='尚未收到附件' if not count else f'已保留 {count} 份附件，数量不足或仍在接收'
+  reply(f'等待已结束，{detail}。本次未生成文件，请发齐后重新发送指令。')
+  return
  if t=='帮助':
   reply('发题目或照片后说明要求。出题会先逐轮确认，回复“全部是”采用建议。PDF 支持提取、合并、拆分、删除、排序、转图片。可发：替换 编号、取消任务、新建会话、继续上次任务、我的文件、取文件 编号、删除我的记录。群内回复和取回的文件所有成员可见。');return
  if t=='历史题型库':
@@ -200,7 +223,11 @@ def handle(v):
  prior=h.get('pdf')
  if h['attachments'] and re.search(r'PDF.{0,6}(?:转|转换成|转成)\s*(?:word|docx|ppt|excel)',t,re.I):
   raise pdf_ops.Gap('conversion')
+ if need and any(not (D/'inbox'/(a['key']+'.bin')).is_file() for a in h['attachments']):
+  trace.update(route='attachment_wait',stage='verify')
+  raise FileNotFoundError()
  if (h['attachments'] or prior) and (prior or pdf_ops.operation(t)):
+  trace.update(route='local_pdf',stage='inspect')
   slots=h['attachments']
   keys=[a['key'] for a in slots]
   paths=[D/'inbox'/(key+'.bin') for key in keys]
@@ -219,6 +246,7 @@ def handle(v):
      path=D/'files'/(tag+'.'+ext)
      name='PDF'+task['op']
      try:
+      trace['stage']='produce'
       pdf_ops.process(paths,task,path)
      except Exception:
       path.unlink(missing_ok=True);raise
@@ -226,6 +254,7 @@ def handle(v):
      h['attachments']=[];h.pop('pdf');h.pop('retry_text',None)
      queue(tag,path=path,name=name);store();return
     counts=pdf_ops.process(paths)
+    trace['stage']='plan'
     task=pdf_ops.plan(t,counts,prior['task'] if prior else None)
     h['pdf']=dict(keys=keys,task=task,ts=now)
     h.pop('pending',None)
@@ -249,8 +278,10 @@ def handle(v):
   h['history']=h['history'][-100:]
  if h['attachments']:reply('已收到 %d 个附件，正在识别并核对内容。'%len(h['attachments']))
  with HEAVY if h['attachments'] else __import__('contextlib').nullcontext():
+  trace.update(route='document',stage='extract')
   inputs=extract(h)
  if action=='route':
+  trace['stage']='intent'
   ans=obj(RULES+'判断当前意图。仅能聊天、联网查询、生成练习和 docx/pdf/xlsx，及本地 PDF 页面操作。明确要求实际执行但缺少工具、外部系统或技能时，返回{"action":"unsupported","need":"skill|tool|audio|office|external|schedule"}，need 只选一个类别，音频、办公转换、外部系统操作、自定义定时任务分别为 audio、office、external、schedule。不能假装完成。出题、练习、试卷制作或修改一律先追问，返回{"action":"ask"}。其他非出题文件任务返回{"action":"file"}。普通对话直接回答，返回{"action":"chat","answer":"..."}。不得执行任何系统操作。\\n'+ctx,inputs,bool(re.search('联网|搜索|查一下最新',t)))
   action=ans['action']
   if action=='unsupported':
@@ -260,6 +291,7 @@ def handle(v):
    reply(ans['answer']);remember(ans['answer']);h['attachments']=[];store();return
   if action not in ('file','ask'):raise ValueError()
  if action=='ask':
+  trace['stage']='grilling'
   a=ask(ctx,inputs);a['ts']=now;h['pending']=a
   remember(a['questions']);store();reply(a['questions']+'\n回复“全部是”采用建议，也可逐项补充。');return
  if action=='generate' and not pending:raise ValueError()
@@ -270,7 +302,8 @@ def handle(v):
  reply('1/3  需求已确认，正在准备文档。')
  with HEAVY:
   reply('2/3  正在制作文件并核对排版。')
-  path,name,spec=make(tag,ctx,inputs,ext)
+  path,name,spec=make(tag,ctx,inputs,ext,trace=trace)
+  trace['stage']='queue'
  h['files'].append(dict(ts=now,name=name,file=path.name))
  if spec.get('subject')=='math' and pending:
   h['math'].append(dict(ts=time.time(),topics=spec.get('topics',[]),pages=spec['pages']))
@@ -348,35 +381,43 @@ GAPS={
  'format':('该附件格式的读取工具','请转成 PDF、图片或常用 Office 文档重发。'),
 }
 
-def incident(tag, category, reason):
+def incident(tag, category, reason, trace=None):
  code=sha('event:'+tag)[:12]
  log=D/'control'/'events'
  log.mkdir(mode=0o700,exist_ok=True)
  path=log/(code+'.json')
  if not path.exists():
-  save(path,dict(time=int(time.time()),event=code,category=category,reason=reason))
+  fields={k:v for k,v in (trace or {}).items() if k in ('route','stage','attachments','attempt')}
+  save(path,dict(time=int(time.time()),event=code,category=category,reason=reason,**fields))
  return code
 
 def expire_events(now):
  for p in (D/'control'/'events').glob('*.json'):
   if now-p.stat().st_mtime>=7*86400:p.unlink(missing_ok=True)
 
-def report(tag,exc):
+def report(tag,exc,trace=None):
  if isinstance(exc,pdf_ops.RequestError):
+  incident(tag,'input','invalid_pdf_request',trace)
   queue(tag+'fail',str(exc));return
  if isinstance(exc,pdf_ops.Gap):
   kind=str(exc) if str(exc) in GAPS else 'tool'
   need,hint=GAPS[kind]
-  code=incident(tag,'capability',kind)
+  code=incident(tag,'capability',kind,trace)
   queue(tag+'fail',f'⚠️ 能力不足，任务已停止。缺少{need}。{hint} 事件 {code}')
   return
  status=re.fullmatch(r'HTTP_[1-5]\d{2}',str(exc))
  reason=status[0] if status else type(exc).__name__
- code=incident(tag,'failure',reason)
+ if isinstance(exc,ValueError) and str(exc) in ('qa','page_count','overflow','figure','figure height','spacing','video','empty','batch'):
+  reason={'qa':'review_rejected','empty':'no_content','batch':'batch_too_large'}.get(str(exc),str(exc).replace(' ','_'))
+ code=incident(tag,'failure',reason,trace)
  if status:
   hint={'HTTP_413':'请求过大，请减少页数或分批处理。','HTTP_429':'模型服务繁忙，请稍后重试。'}.get(reason,'模型接口异常，请稍后重试或联系管理员。')
  elif isinstance(exc,(requests.Timeout,requests.ConnectionError)):
   hint='模型服务连接异常，重试后仍未完成，请稍后重试。'
+ elif reason=='review_rejected':
+  hint='文档修订后仍未通过内容或版面检查，请调整要求后重试。'
+ elif reason in ('page_count','overflow','figure','figure_height','spacing'):
+  hint='文档页数或排版超出限制，请减少每页内容后重试。'
  elif isinstance(exc,FileNotFoundError):
   hint='附件已过期或不可用，请补发相应文件。'
  else:hint='处理或校验未完成，未发送未通过校验的文件，请联系管理员。'
@@ -384,8 +425,45 @@ def report(tag,exc):
 
 def run(p,v):
  try:handle(v)
- except Exception as e:report(v['key'],e)
+ except Exception as e:report(v['key'],e,v.get('_trace'))
  finally:p.unlink(missing_ok=True)
+def dispatch(jobs, now):
+ # Keep the original request on disk until it is runnable, even across restarts.
+ groups={}
+ for path in sorted((D/'inbox').glob('*.json')):
+  try:
+   v=read(path,None)
+   if not v or v['uid'] in jobs:continue
+   if 'queued' not in v:v['queued']=path.stat().st_mtime
+  except FileNotFoundError:continue
+  groups.setdefault(v['uid'],[]).append((path,v))
+ for uid,items in groups.items():
+  if len(jobs)>=3:break
+  p,v=items[0]
+  if v['typ']==1 and attachment_wait.required(v['text']):
+   h=retain(D/'users'/uid,now)
+   marker=D/'inbox'/(uid+'.receiving')
+   try:busy=now-marker.stat().st_mtime<attachment_wait.MAX_WAIT
+   except FileNotFoundError:busy=False
+   state=attachment_wait.decide(v,h['attachments'],now,busy)
+   later=items[1:]
+   cancel=next((pair for pair in later if pair[1]['typ']==1 and pair[1]['text'].strip() in attachment_wait.CANCEL),None)
+   incoming=next((pair for pair in later if pair[1]['typ'] in (-1,3,43,49)),None)
+   if cancel:
+    p.unlink(missing_ok=True)
+    continue
+   if incoming and now<v['queued']+attachment_wait.MAX_WAIT:
+    p,v=incoming
+   elif state=='wait':
+    if not v.get('notified'):
+     queue(v['key']+'wait','正在等候本次附件，最多 2 分钟。收到后连续 5 秒无新增再核对，可发“取消任务”。')
+     v['notified']=True
+     save(p,v)
+    continue
+   elif state=='timeout' or incoming or busy:
+    v['timed_out']=True
+  jobs[uid]=POOL.submit(run,p,v)
+
 def main():
  validate()
  os.umask(0o077);jobs={};last=0;tick=0
@@ -403,11 +481,6 @@ def main():
      save(D/'months'/(dt.strftime('%Y-%m')+'.json'),{'status':'failed'})
      queue('failed'+dt.strftime('%Y-%m'),'月卷生成未通过检查，请管理员核对。')
    if due(datetime.datetime.now(TZ)):jobs['month']=POOL.submit(check)
-  for p in sorted((D/'inbox').glob('*.json')):
-   if len(jobs)>=3:break
-   if not p.exists():continue
-   try:v=read(p,None)
-   except FileNotFoundError:continue
-   if v and v['uid'] not in jobs:jobs[v['uid']]=POOL.submit(run,p,v)
+  dispatch(jobs,time.time())
   time.sleep(1)
 if __name__=='__main__':main()
