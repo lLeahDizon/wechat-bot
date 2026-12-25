@@ -51,3 +51,49 @@ with tempfile.TemporaryDirectory() as tmp:
   prompt=route.call_args.args[0]
   assert w.skill('english') in prompt and w.skill('grilling') in prompt and w.skill('mathematics') not in prompt
  print('PASS: chat and grilling prompt isolation')
+ import shutil,zipfile,json
+ from unittest.mock import MagicMock
+ def upload(n,fail=False):
+  v=msg(n,'pdf');v.update(typ=-1 if fail else 49,text='',label=n+'.pdf')
+  if not fail:shutil.copyfile(d/'test.pdf',d/'inbox'/(v['key']+'.bin'))
+  w.handle(v)
+ def state():return w.read(d/'users'/'pdf'/'state.json',{})
+ with patch.object(w,'model',side_effect=AssertionError('no external call')):
+  upload('a');upload('b',True);upload('c')
+  w.handle(msg('分别取每个文档的一页，按顺序整理','pdf'))
+  assert state()['retry_text']
+  upload('b')
+  assert [a['label'] for a in state()['attachments']]==['a.pdf','b.pdf','c.pdf']
+  assert state()['pdf']['task']['pages']=='1'
+  w.handle(msg('顺序 3,1,2','pdf'))
+  assert state()['pdf']['task']['order']==[3,1,2]
+  w.handle(msg('全部是','pdf'))
+  assert len(state()['files'])==1 and not state()['attachments']
+  upload('image')
+  w.handle(msg('PDF转图片','pdf'));w.handle(msg('确认','pdf'))
+  with zipfile.ZipFile(d/'files'/state()['files'][-1]['file']) as z:
+   assert len(z.namelist())==3 and z.testzip() is None
+  assert len(media(d/'test.pdf',49))>=2
+ print('PASS: replacement, resume, page confirmation, zip images, scans')
+ event=msg('private','alert');event['typ']=-2
+ for _ in range(2):w.run(d/'dummy',event)
+ log=list((d/'control'/'events').glob('*.json'));assert len(log)==1
+ assert 'private' not in log[0].read_text() and json.loads(log[0].read_text())['reason']=='forward'
+ w.expire_events(time.time()+6*86400);assert log[0].exists()
+ w.expire_events(time.time()+7*86400+1);assert not log[0].exists()
+ with patch.object(Path,'read_text',return_value='test'),patch.object(w.requests,'post') as post,patch.object(w.time,'sleep'):
+  r=post.return_value.__enter__.return_value
+  for status,calls in [(429,3),(503,3),(400,1),(413,1)]:
+   r.status_code=status;post.reset_mock()
+   try:w.model('test')
+   except RuntimeError as e:assert str(e)=='HTTP_'+str(status)
+   else:raise AssertionError()
+   assert post.call_count==calls
+ print('PASS: alert deduplication, 7 day expiry, bounded HTTP retries')
+
+ with patch.object(w,'available',return_value=True),patch.object(w,'obj',return_value={'action':'unsupported','need':'schedule'}):
+  w.run(d/'dummy',msg('定时操作','gap'))
+ log=list((d/'control'/'events').glob('*.json'))
+ assert len(log)==1 and json.loads(log[0].read_text())['reason']=='schedule'
+ assert len([p for p in (d/'out').glob('*.json') if '自定义定时任务 Skill' in p.read_text()])==1
+ print('PASS: missing skill logged and group alert queued offline')

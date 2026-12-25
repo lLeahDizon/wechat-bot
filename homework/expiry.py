@@ -12,3 +12,7 @@ for path,days in [(Path('/etc/homework-bot/archive'),RECORDS),(data/'seed',RECOR
 for f in [data/'control'/'topics.json',data/'control'/'preferences.json']:
  if f.exists() and now-f.lstat().st_mtime>=RECORDS*86400:f.unlink(missing_ok=True)
 if shutil.disk_usage(data).free<5*1024**3:print('WARNING less than 5 GiB available',flush=True)
+
+for f in (data/'control'/'events').glob('*.json'):
+ if stat.S_ISREG(f.lstat().st_mode) and now-f.lstat().st_mtime>=7*86400:
+  f.unlink(missing_ok=True)

@@ -21,6 +21,7 @@ class Release(unittest.TestCase):
                     (folder / "SHA256SUMS").touch()
                     (folder / "service.sh").write_text("exit 0")
                 (new / "REVISION").write_text(rev)
+                (new / "bridge.py").write_text("# relay change")
                 if mode != "missing":
                     (root / "inbox").mkdir()
                     (root / "out").mkdir()

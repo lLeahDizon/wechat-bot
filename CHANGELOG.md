@@ -4,6 +4,8 @@ User-facing bot changes are recorded here in reverse chronological order. Dates 
 
 ## Unreleased
 
+- 家庭作业支持本地 PDF 页操作、按编号补发和顺序确认。能力缺失时在群内提示，脱敏事件保留七天。
+
 - 家庭作业群单独发布。出题时按场景选择规则，管理员可通过“运行状态”查询版本。原群保持独立。
 
 - Allow pypdf 7 for public PDF research when running AstrBot 4.30.5.

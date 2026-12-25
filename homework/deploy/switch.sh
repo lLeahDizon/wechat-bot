@@ -13,7 +13,8 @@ test -d "$next" && test ! -L "$next" || exit 2
 if [[ "$name" != backup-* ]]; then
   test "$(cat "$next/REVISION")" = "$name"
 fi
-cmp "$live/bridge.py" "$next/bridge.py" || { echo "relay change requires separate release"; exit 4; }
+relay=0
+cmp -s "$live/bridge.py" "$next/bridge.py" || relay=1
 if test -f "$next/REVISION"; then
   bash "$next/service.sh" test
 fi
@@ -40,6 +41,7 @@ ready() {
 }
 restore() {
   trap - ERR
+  if ((relay)); then systemctl stop homework-relay; fi
   systemctl stop homework-agent
   if test -d "$live"; then mv "$live" "$base/failed-$(date +%s)"; fi
   cp -a "$backup" "$live"
@@ -48,6 +50,12 @@ restore() {
   echo 'restored previous version' >&2
   exit 1
 }
+if ((relay)); then
+  systemctl stop homework-relay
+  trap 'systemctl start homework-relay' EXIT
+  pending=$(find /var/lib/homework-bot/{inbox,out} -name '*.json' -print -quit)
+  if [[ -n "$pending" ]]; then exit 3; fi
+fi
 systemctl stop homework-agent
 if ! mv "$live" "$backup"; then systemctl start homework-agent; exit 1; fi
 trap restore ERR

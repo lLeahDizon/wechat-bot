@@ -27,7 +27,20 @@ def media(path,typ):
    if not frames:raise ValueError('video')
    return [dict(type='input_text',text='视频全程等间隔抽帧，最多24帧，须说明未识别部分。')]+[pic(Image.open(f)) for f in frames]
  if path.read_bytes()[:4]==b'%PDF':
-  pdf=PdfReader(str(path));text='\n'.join(p.extract_text() for p in pdf.pages[:40])
+  from pdf_ops import RequestError, process
+  pdf=PdfReader(str(path))
+  if pdf.is_encrypted:raise RequestError('PDF 已加密，请提供可直接打开的版本。')
+  if len(pdf.pages)>40:raise RequestError('内容分析每份最多 40 页，请先提取需要的页码。')
+  texts=[p.extract_text() or '' for p in pdf.pages]
+  text='\n'.join(f'第 {i} 页：{t}' for i,t in enumerate(texts,1))
+  blank=[str(i) for i,t in enumerate(texts,1) if not t.strip()]
+  if len(text)>40000 or len(blank)>10:raise RequestError('内容较多，请先提取部分页面分批分析。')
+  if blank:
+   with tempfile.TemporaryDirectory() as td:
+    target=Path(td)/'scans.zip'
+    process([path],dict(order=[1],op='转图片',pages=','.join(blank)),target)
+    with zipfile.ZipFile(target) as z:
+     return [dict(type='input_text',text=text+'\n附扫描页：'+','.join(blank))]+[pic(Image.open(io.BytesIO(z.read(n)))) for n in z.namelist()]
  elif zipfile.is_zipfile(path):
   with zipfile.ZipFile(path) as z:
    if sum(i.file_size for i in z.infolist())>90000000:raise ValueError()

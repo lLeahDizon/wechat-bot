@@ -7,7 +7,7 @@ dest=${1:?absolute new staging directory}
 [[ "$dest" = /* ]]
 mkdir "$dest"
 mkdir "$dest/rules"
-cp worker.py bridge.py scenes.py expiry.py render.py deploy/service.sh tests/selfcheck.py "$dest/"
+cp pdf_ops.py worker.py bridge.py scenes.py expiry.py render.py deploy/service.sh tests/selfcheck.py "$dest/"
 for name in conversation grilling mathematics english chinese document monthly schema retention; do
   cp "rules/$name.md" "$dest/rules/"
 done

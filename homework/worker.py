@@ -2,6 +2,7 @@ import os,sys,time,json,re,hashlib,shutil,threading,calendar,datetime,traceback,
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from zoneinfo import ZoneInfo
+import pdf_ops
 from render import build,media,pic,page
 D=Path(os.getenv('DATA','/data'));TZ=ZoneInfo('Asia/Shanghai')
 from scenes import validate, skill, scenario, RECORDS, ATTACHMENTS, TEMPORARY
@@ -25,9 +26,16 @@ def model(prompt,inputs=None,web=False):
  if not key:raise RuntimeError('key')
  payload={'model':MODEL,'reasoning':{'effort':'medium'},'store':False,'input':[{'role':'user','content':[{'type':'input_text','text':prompt}]+(inputs or [])}]}
  if web:payload['tools']=[{'type':'web_search'}]
- with requests.post('https://cpr.apiroute.asia/v1/responses',headers={'Authorization':'Bearer '+key},json=payload,timeout=(12,240),allow_redirects=False) as r:
-  if r.status_code!=200:raise RuntimeError('HTTP_'+str(r.status_code))
-  data=r.json()
+ for attempt in range(3):
+  try:
+   with requests.post('https://cpr.apiroute.asia/v1/responses',headers={'Authorization':'Bearer '+key},json=payload,timeout=(12,240),allow_redirects=False) as r:
+    if r.status_code==200:
+     data=r.json();break
+    if attempt==2 or r.status_code not in (408,429,500,502,503,504):
+     raise RuntimeError('HTTP_'+str(r.status_code))
+  except (requests.Timeout,requests.ConnectionError):
+   if attempt==2:raise
+  time.sleep(2**attempt)
  if data.get('model',MODEL)!=MODEL:raise RuntimeError('model_mismatch')
  raw=''.join(c.get('text','') for o in data.get('output',[]) for c in o.get('content',[]) if c.get('type')=='output_text')
  if not raw:raw=data.get('output_text','')
@@ -72,6 +80,8 @@ def userdir(uid):
  p=D/'users'/uid;p.mkdir(exist_ok=True);return p
 def retain(p,now):
  h=read(p/'state.json',{})
+ if any(now-a['ts']>=ATTACHMENTS*86400 for a in h.get('attachments',[])):
+  for k in ('replace','retry_text','pdf'):h.pop(k,None)
  for key,days in [('history',RECORDS),('attachments',ATTACHMENTS),('files',RECORDS),('math',RECORDS)]:
   h[key]=[a for a in h.get(key,[]) if now-a['ts']<days*86400]
  for field in ['pending','previous','last']:
@@ -81,7 +91,10 @@ def extract(h):
  out=[]
  for a in h['attachments']:
   path=D/'inbox'/(a['key']+'.bin')
-  out+=media(path,a['typ'])
+  try:
+   out+=media(path,a['typ'])
+  except (UnicodeDecodeError,ImportError) as exc:
+   raise pdf_ops.Gap('format') from exc
   if len(out)>60 or sum(len(x.get('image_url','')) for x in out)>31000000:raise ValueError('batch')
  return out
 def version():
@@ -98,10 +111,44 @@ def handle(v):
  def store():
   h['done']=tag;save(p/'state.json',h)
  if h.get('done')==tag:return
- if v['typ']==-1:reply('附件未能下载，暂不使用这批资料。请重发或改发清晰图片。');h['blocked']=True;store();return
+ if v['typ']==-3:raise pdf_ops.Gap('audio')
+ if v['typ']==-2:
+  raise pdf_ops.Gap('forward')
+ if h.pop('blocked',False):
+  h['attachments'].append(dict(ts=now,typ=-1,key='legacy',label=''))
  if v['typ']!=1:
-  h['attachments'].append(dict(ts=v['ts'],key=tag,typ=v['typ']))
-  h.pop('pending',None);store();return
+  incoming=dict(ts=v['ts'],key=tag,typ=v['typ'],label=v.get('label',''))
+  slots=h['attachments']
+  index=h.pop('replace',None)
+  missing=[i for i,a in enumerate(slots) if a['typ']==-1]
+  if index is None and v['typ']!=-1:
+   index=next((i for i in missing if incoming['label'] and slots[i].get('label')==incoming['label']),None)
+   if index is None and missing and h.get('retry_text') and not slots[missing[0]].get('label'):
+    index=missing[0]
+  if index is None and missing and h.get('retry_text') and len(missing)==1 and not incoming['label']:
+   index=missing[0]
+  if index is not None and 0<=index<len(slots):
+   slots[index]=incoming
+  else:
+   index=len(slots);slots.append(incoming)
+  h.pop('pending',None)
+  h.pop('pdf',None)
+  if v['typ']==-1:
+   reply(f'第 {index+1} 个附件下载失败。其他附件已保留，可发“替换 {index+1}”后补发这一份。')
+  if h.get('retry_text') and incoming['typ']!=-1 and any(a['typ']==-1 for a in slots):
+   reply('已保留本次文件，仍有附件待补发。文件改名时请先发送“替换 编号”。')
+  if not any(a['typ']==-1 for a in slots) and h.get('retry_text'):
+   t=h.pop('retry_text')
+   store()
+  else:
+   store();return
+ if re.fullmatch(r'(替换|补发)\s*\d{1,4}',t):
+  i=int(re.search(r'\d+',t)[0])-1
+  if not 0<=i<len(h['attachments']):
+   reply('附件编号不存在，请核对。');return
+  h['replace']=i;h.pop('pdf',None);store();reply(f'请发送要替换第 {i+1} 份的单个文件。');return
+ if t in ['清空附件','取消任务','取消','新建会话','继续上次任务']:
+  for field in ('pdf','replace','retry_text'):h.pop(field,None)
  if t in ['清空附件','取消任务','取消']:
   h['attachments']=[];h.pop('pending',None);h.pop('blocked',None);store();reply('已取消本次任务并清空待处理附件。');return
  if t=='新建会话':
@@ -134,10 +181,13 @@ def handle(v):
   elif t=='恢复月报' and (D/'control'/'cutover').exists():(D/'control'/'monthly.enabled').touch()
   else:reply('月报尚未完成切换。');return
   reply('设置已更新。');return
- if h.get('blocked'):reply('有附件接收失败。请先发“清空附件”，再重新提交整批资料。');return
+ missing=[str(i+1) for i,a in enumerate(h['attachments']) if a['typ']==-1]
+ if missing:
+  h['retry_text']=t;store()
+  reply('第 '+','.join(missing)+' 份下载失败。已保留其他文件和任务，请依次补发失败文件，或先发“替换 编号”。');return
  if not t:return
  if t=='帮助':
-  reply('发题目或照片后说明要求。出题会先逐轮确认，回复“全部是”采用建议。可发：取消任务、新建会话、继续上次任务、我的文件、取文件 编号、删除我的记录。群内回复和取回的文件所有成员可见。');return
+  reply('发题目或照片后说明要求。出题会先逐轮确认，回复“全部是”采用建议。PDF 支持提取、合并、拆分、删除、排序、转图片。可发：替换 编号、取消任务、新建会话、继续上次任务、我的文件、取文件 编号、删除我的记录。群内回复和取回的文件所有成员可见。');return
  if t=='历史题型库':
   reply('、'.join(read(D/'control'/'topics.json',[])) or '暂无历史题型。');return
  if t.startswith('【月度题目】') and len(t)>6:
@@ -147,6 +197,42 @@ def handle(v):
    h['math'].append(dict(ts=v['ts'],pages=[t[6:]]));store();reply('已登记为当月数学题。')
   else:reply('未识别到可登记的数学题。')
   return
+ prior=h.get('pdf')
+ if h['attachments'] and re.search(r'PDF.{0,6}(?:转|转换成|转成)\s*(?:word|docx|ppt|excel)',t,re.I):
+  raise pdf_ops.Gap('conversion')
+ if (h['attachments'] or prior) and (prior or pdf_ops.operation(t)):
+  slots=h['attachments']
+  keys=[a['key'] for a in slots]
+  paths=[D/'inbox'/(key+'.bin') for key in keys]
+  if prior and prior['keys']!=keys:
+   h.pop('pdf',None);store();reply('附件已变动，请重新指定 PDF 操作。');return
+  def is_pdf(path):
+   with path.open('rb') as stream:return stream.read(4)==b'%PDF'
+  unavailable=[str(i) for i,path in enumerate(paths,1) if not path.is_file()]
+  if unavailable:
+   raise pdf_ops.RequestError('第 '+','.join(unavailable)+' 份文件不可用，请发“替换 编号”后补发。')
+  if paths and all(is_pdf(path) for path in paths):
+   with HEAVY:
+    if prior and yes(t):
+     task=prior['task']
+     ext='zip' if task['op'] in ('转图片','拆分') else 'pdf'
+     path=D/'files'/(tag+'.'+ext)
+     name='PDF'+task['op']
+     try:
+      pdf_ops.process(paths,task,path)
+     except Exception:
+      path.unlink(missing_ok=True);raise
+     h['files'].append(dict(ts=now,name=name,file=path.name))
+     h['attachments']=[];h.pop('pdf');h.pop('retry_text',None)
+     queue(tag,path=path,name=name);store();return
+    counts=pdf_ops.process(paths)
+    task=pdf_ops.plan(t,counts,prior['task'] if prior else None)
+    h['pdf']=dict(keys=keys,task=task,ts=now)
+    h.pop('pending',None)
+    store();reply(pdf_ops.question(task,paths,counts,slots));return
+  if prior or 'pdf' in t.lower():
+   invalid=[str(i) for i,path in enumerate(paths,1) if not is_pdf(path)]
+   raise pdf_ops.RequestError('第 '+','.join(invalid)+' 份不是有效 PDF，请用“替换 编号”补发 PDF。')
  if not available():
   reply('家庭作业助手正在等待专用模型配置，暂时无法回答。');return
  pref=read(D/'control'/'preferences.json',{}).get('text','')
@@ -165,8 +251,11 @@ def handle(v):
  with HEAVY if h['attachments'] else __import__('contextlib').nullcontext():
   inputs=extract(h)
  if action=='route':
-  ans=obj(RULES+'判断当前意图，出题、练习、试卷制作或修改一律先追问，返回{"action":"ask"}。其他非出题文件任务返回{"action":"file"}。普通对话直接回答，返回{"action":"chat","answer":"..."}。不得执行任何系统操作。\\n'+ctx,inputs,bool(re.search('联网|搜索|查一下最新',t)))
+  ans=obj(RULES+'判断当前意图。仅能聊天、联网查询、生成练习和 docx/pdf/xlsx，及本地 PDF 页面操作。明确要求实际执行但缺少工具、外部系统或技能时，返回{"action":"unsupported","need":"skill|tool|audio|office|external|schedule"}，need 只选一个类别，音频、办公转换、外部系统操作、自定义定时任务分别为 audio、office、external、schedule。不能假装完成。出题、练习、试卷制作或修改一律先追问，返回{"action":"ask"}。其他非出题文件任务返回{"action":"file"}。普通对话直接回答，返回{"action":"chat","answer":"..."}。不得执行任何系统操作。\\n'+ctx,inputs,bool(re.search('联网|搜索|查一下最新',t)))
   action=ans['action']
+  if action=='unsupported':
+   need=ans.get('need')
+   raise pdf_ops.Gap(need if need in ('skill','tool','audio','office','external','schedule') else 'tool')
   if action=='chat':
    reply(ans['answer']);remember(ans['answer']);h['attachments']=[];store();return
   if action not in ('file','ask'):raise ValueError()
@@ -243,14 +332,59 @@ def clean(now):
      prev[k]=[e for e in prev.get(k,[]) if now-e['ts']<days*86400]
     for k in ('pending','last'):
      if prev.get(k) and now-prev[k]['ts']>=RECORDS*86400:prev.pop(k)
-   if not any(h.get(k) for k in ['previous','pending','last','history','attachments','math','files']):
+   if not any(h.get(k) for k in ['blocked','previous','pending','last','history','attachments','math','files']):
     (p/'state.json').unlink(missing_ok=True)
    else:save(p/'state.json',h)
+GAPS={
+ 'forward':('合并转发文件读取工具','请将原文件逐个发送，再说明任务。'),
+ 'renderer':('PDF 渲染工具','请先发原页截图。'),
+ 'skill':('专项处理 Skill','请把任务拆成具体步骤，或联系管理员补充 Skill。'),
+ 'tool':('外部执行工具','请先导出文件直接发送，或联系管理员接入工具。'),
+ 'audio':('音频处理工具','请提供文字稿，或联系管理员接入音频工具。'),
+ 'office':('办公文档转换工具','请导出 PDF 后发送。'),
+ 'external':('外部系统操作工具','请导出需要处理的文件后发送。'),
+ 'schedule':('自定义定时任务 Skill','可以手动发起任务，或联系管理员补充定时能力。'),
+ 'conversion':('原版格式转换工具','可以先提取原 PDF 页面，或改为整理文字。'),
+ 'format':('该附件格式的读取工具','请转成 PDF、图片或常用 Office 文档重发。'),
+}
+
+def incident(tag, category, reason):
+ code=sha('event:'+tag)[:12]
+ log=D/'control'/'events'
+ log.mkdir(mode=0o700,exist_ok=True)
+ path=log/(code+'.json')
+ if not path.exists():
+  save(path,dict(time=int(time.time()),event=code,category=category,reason=reason))
+ return code
+
+def expire_events(now):
+ for p in (D/'control'/'events').glob('*.json'):
+  if now-p.stat().st_mtime>=7*86400:p.unlink(missing_ok=True)
+
+def report(tag,exc):
+ if isinstance(exc,pdf_ops.RequestError):
+  queue(tag+'fail',str(exc));return
+ if isinstance(exc,pdf_ops.Gap):
+  kind=str(exc) if str(exc) in GAPS else 'tool'
+  need,hint=GAPS[kind]
+  code=incident(tag,'capability',kind)
+  queue(tag+'fail',f'⚠️ 能力不足，任务已停止。缺少{need}。{hint} 事件 {code}')
+  return
+ status=re.fullmatch(r'HTTP_[1-5]\d{2}',str(exc))
+ reason=status[0] if status else type(exc).__name__
+ code=incident(tag,'failure',reason)
+ if status:
+  hint={'HTTP_413':'请求过大，请减少页数或分批处理。','HTTP_429':'模型服务繁忙，请稍后重试。'}.get(reason,'模型接口异常，请稍后重试或联系管理员。')
+ elif isinstance(exc,(requests.Timeout,requests.ConnectionError)):
+  hint='模型服务连接异常，重试后仍未完成，请稍后重试。'
+ elif isinstance(exc,FileNotFoundError):
+  hint='附件已过期或不可用，请补发相应文件。'
+ else:hint='处理或校验未完成，未发送未通过校验的文件，请联系管理员。'
+ queue(tag+'fail',hint+' 事件 '+code)
+
 def run(p,v):
  try:handle(v)
- except Exception as e:
-  print('job-failure',type(e).__name__,traceback.extract_tb(e.__traceback__)[-1].lineno,flush=True)
-  queue(v['key']+'fail','本次处理未完成，请核对附件或稍后重试。未通过校验的文件不会发出。')
+ except Exception as e:report(v['key'],e)
  finally:p.unlink(missing_ok=True)
 def main():
  validate()
@@ -260,11 +394,11 @@ def main():
   if time.time()-last>1800 and not jobs:
    clean(time.time());last=time.time()
   if time.time()-tick>60 and 'month' not in jobs:
-   tick=time.time()
+   tick=time.time();expire_events(tick)
    def check():
     try:monthly(datetime.datetime.now(TZ))
     except Exception as e:
-     print('month failure',type(e).__name__,flush=True)
+     incident('monthly:'+datetime.datetime.now(TZ).strftime('%Y-%m'),'failure',type(e).__name__)
      dt=datetime.datetime.now(TZ)
      save(D/'months'/(dt.strftime('%Y-%m')+'.json'),{'status':'failed'})
      queue('failed'+dt.strftime('%Y-%m'),'月卷生成未通过检查，请管理员核对。')

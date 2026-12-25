@@ -38,7 +38,7 @@ def send(p):
  if 'text' in a:
   r=wx('messages','send',GROUP,'--text',a['text'][:3500],'--idempotency-key','family-'+p.stem)
  else:
-  ext=a['ext'];assert ext in ['docx','pdf','xlsx']
+  ext=a['ext'];assert ext in ['docx','pdf','xlsx','zip']
   f=D/'out'/(p.stem+'.'+ext)
   if not stat.S_ISREG(f.lstat().st_mode) or not 0<f.stat().st_size<45000000:raise ValueError()
   r=transfer(f,re.sub(r'[^\w-]','',a['name'])[:45]+'.'+ext,True)
@@ -55,23 +55,38 @@ def receive():
   a=wx('messages','list',GROUP,'--limit','50',*(['--cursor',cursor] if cursor else []))
   batch+=a['items'];cursor=a.get('nextCursor')
   if not cursor or any(v['id'] in state['seen'] for v in a['items']):break
- for v in sorted(batch,key=lambda v:v['createdAt']):
+ for v in sorted(reversed(batch),key=lambda v:v['createdAt']):
   if v['direction']!='incoming' or v['threadId']!=GROUP or not v.get('senderId'):continue
   ts=datetime.datetime.fromisoformat(v['createdAt'].replace('Z','+00:00')).timestamp()
   mid=v['id'];key=sha(mid)
   if ts<state['at'] or mid in state['seen']:continue
   who=sha(v['senderId']);typ=v['type'];text=(v.get('body') or '')[:10000]
-  if typ in (3,43) or (typ==49 and v.get('appMessageType')==6):
+  label=''
+  if typ==49 and v.get('appMessageType')==6:
+   m=re.search(r'([^/\\\n]{1,90}\.pdf)$',text.strip(),re.I)
+   if m:label=m[1].removeprefix('[文件]').strip()
+  if typ==34:
+   typ=-3;text=''
+  elif typ==49 and v.get('appMessageType')==19:
+   typ=-2;text=''
+  elif typ in (3,43) or (typ==49 and v.get('appMessageType')==6):
    dest=D/'inbox'/(key+'.bin')
    try:
-    dest.unlink(missing_ok=True);transfer(mid,dest,False)
+    for attempt in range(2):
+     dest.unlink(missing_ok=True)
+     try:
+      transfer(mid,dest,False);break
+     except (TimeoutError,subprocess.TimeoutExpired,RuntimeError):
+      if attempt:raise
+      time.sleep(1)
     text='';typ=3 if typ==3 else 43 if typ==43 else 49
    except Exception:
     dest.unlink(missing_ok=True);typ=-1
   elif typ==1 or (typ==49 and v.get('appMessageType')==57):typ=1
   else:continue
   q=v.get('quote') or {}
-  save(D/'inbox'/('%016d-%s.json'%(ts*1000,key)),dict(uid=who,admin=who==B['owner'],ts=ts,key=key,text=text,typ=typ,quote=(q.get('embeddedText') or '')[:3000] if q.get('state')=='embedded' else ''),True)
+  state['sequence']=state.get('sequence',0)+1
+  save(D/'inbox'/('%016d-%012d-%s.json'%(ts*1000,state['sequence'],key)),dict(uid=who,label=label,admin=who==B['owner'],ts=ts,key=key,text=text,typ=typ,quote=(q.get('embeddedText') or '')[:3000] if q.get('state')=='embedded' else ''),True)
   state['seen']=(state['seen']+[mid])[-1200:]
   state['at']=max(state['at'],ts-300)
   save(STATE,state)

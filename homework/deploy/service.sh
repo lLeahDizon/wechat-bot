@@ -3,6 +3,7 @@ set -eu
 cd "$(dirname "$0")"
 image=$(docker inspect -f '{{.Image}}' sub2api-wechat-astrbot)
 args=(--user 10002:10002 --cap-drop ALL --security-opt no-new-privileges --read-only --tmpfs /tmp:rw,noexec,nosuid,size=96m --pids-limit 80 --cpus 0.8 --memory 650m --memory-swap 800m --entrypoint python --workdir /app -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 -e OPENBLAS_NUM_THREADS=1 -v "$PWD:/app:ro")
+args+=(-e PYTHONPATH=/pdf -v /opt/homework-releases/pdfium-5.16.0:/pdf:ro)
 if [[ $1 == test ]];then
  docker run --rm --network none "${args[@]}" "$image" selfcheck.py
  exit
