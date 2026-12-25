@@ -2,7 +2,7 @@ import os,sys,time,json,re,hashlib,shutil,threading,calendar,datetime,traceback,
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from zoneinfo import ZoneInfo
-import pdf_ops,attachment_wait,conversation
+import pdf_ops,attachment_wait,conversation,task_switch as tasks
 from render import build,media,pic,page
 D=Path(os.getenv('DATA','/data'));TZ=ZoneInfo('Asia/Shanghai')
 from scenes import validate, skill, scenario, RECORDS, ATTACHMENTS, TEMPORARY
@@ -108,6 +108,7 @@ def retain(p,now):
  if now-h.get('failure',{}).get('ts',0)>=7*86400:h.pop('failure',None)
  for field in ['pending','previous','last']:
   if now-h.get(field,{}).get('ts',0)>=RECORDS*86400:h.pop(field,None)
+ tasks.expire(h,now,RECORDS,ATTACHMENTS)
  return h
 def fingerprint(item):
  if item['typ']==-1:return None
@@ -167,6 +168,9 @@ def handle(v):
   h['attachments']=[];h.pop('pdf',None);h.pop('retry_text',None)
   queue(tag,path=path,name=name);store()
  if h.get('done')==tag:return
+ if v.get('park_wait'):
+  h['waiting']=t
+  tasks.park(h,now);store();return
  if v['typ']==1:
   if conversation.ending(t):
    for k in ('pdf','pending','replace','retry_text','last','blocked','failure'):h.pop(k,None)
@@ -201,6 +205,9 @@ def handle(v):
    elif any(a['typ']==-1 for a in slots):
     reply(f'第 {duplicate+1} 份已收到，仍需补发失败的文件。')
    store();return
+  if index is None and not h.get('retry_text') and (h.get('pending') or h.get('pdf') or h.get('last') and not slots):
+   tasks.park(h,now)
+   slots=h['attachments']
   missing=[i for i,a in enumerate(slots) if a['typ']==-1]
   if index is None and v['typ']!=-1:
    index=next((i for i in missing if incoming['label'] and slots[i].get('label')==incoming['label']),None)
@@ -233,21 +240,33 @@ def handle(v):
   if not 0<=i<len(h['attachments']):
    reply('附件编号不存在，请核对。');return
   h['replace']=i;h.pop('pdf',None);store();reply(f'请发送要替换第 {i+1} 份的单个文件。');return
- if t in ['清空附件','取消任务','取消','新建会话','继续上次任务']:
-  for field in ('pdf','replace','retry_text'):h.pop(field,None)
- if t in ['清空附件','取消任务','取消']:
-  h['attachments']=[];h.pop('pending',None);h.pop('blocked',None);store();reply('已清空待处理附件。');return
  if t=='新建会话':
-  h['previous']={'ts':now,'history':h['history'],'pending':h.pop('pending',None),'last':h.pop('last',None),'attachments':h['attachments']}
-  h.pop('failure',None);h['history']=[];h['attachments']=[];h.pop('blocked',None);store();reply('已新建会话。发送“继续上次任务”可恢复上次会话。');return
- if t=='继续上次任务' and h.get('previous'):
-  prev=h.pop('previous')
-  for k in ('history','pending','last','attachments'):
-   h.pop(k,None)
-   if prev.get(k) is not None:h[k]=prev[k]
-  store();reply((h.get('pending') or {}).get('questions') or '已恢复上次会话，请继续。');return
+  tasks.park(h,now);store();reply('已新建会话。发“我的任务”查看历史任务。');return
+ choice=None if v.get('file_ref') else tasks.choose(h,t)
+ if choice is not None:
+  if isinstance(choice,str):reply(choice);return
+  if any(a['typ']!=-1 and not (D/'inbox'/(a['key']+'.bin')).is_file() for a in choice['data'].get('attachments',[])):
+   reply('原附件不完整，请重新发送。');return
+  hint=tasks.restore(h,choice,now)
+  if h.get('pdf'):
+   paths=[D/'inbox'/(a['key']+'.bin') for a in h['attachments']]
+   with HEAVY:
+    counts=pdf_ops.process(paths)
+    change=re.search(r'(?:再取|改取|提取|页码|取第|顺序)\s*[0-9一二两三四五六七八九十]',t)
+    if change:
+     part=t[change.start():]
+     number=conversation.page_number(part.replace('改取','取'))
+     command='提取页码 '+str(number) if number is not None else part
+     h['pdf']['task']=pdf_ops.plan(command,counts,h['pdf']['task'])
+    hint=pdf_ops.question(h['pdf']['task'],paths,counts,h['attachments'])
+  store();reply(hint);return
+ if t=='清空附件':
+  for field in ('pdf','replace','retry_text','pending','blocked'):h.pop(field,None)
+  h['attachments']=[];store();reply('已清空待处理附件。');return
  if t=='删除我的记录':
   for f in h['files']: (D/'files'/f['file']).unlink(missing_ok=True)
+  for archived in h['shelf']:
+   for a in archived['data'].get('attachments',[]):(D/'inbox'/(a['key']+'.bin')).unlink(missing_ok=True)
   for a in h['attachments']:(D/'inbox'/(a['key']+'.bin')).unlink(missing_ok=True)
   (p/'state.json').unlink(missing_ok=True);reply('已删除本人在助手中的会话及文件索引。微信已发消息不受影响。');return
  if t=='我的文件':
@@ -271,7 +290,15 @@ def handle(v):
  if (yes(t) or numbered_yes(t)) and not h.get('pdf') and not h.get('pending'):
   count=sum(a['typ']!=-1 for a in h['attachments'])
   hint=f'已保留 {count} 份附件，请直接说明任务，例如“每份 PDF 提取第一页并合并”，无需重发。' if count else '请先发送任务要求。'
+  if h['shelf']:hint+=' 可发“我的任务”恢复历史任务。'
   reply('当前没有待确认的方案。'+hint);store();return
+ if not t.startswith('【月度题目】') and t not in ('帮助','历史题型库') and not (yes(t) or numbered_yes(t)) and not v.get('file_ref'):
+  if tasks.unrelated(h,t,pdf_ops.operation(t),attachment_wait.required(t)):
+   tasks.park(h,now)
+   save(p/'state.json',h)
+  if tasks.drawing(t):
+   trace.update(route='drawing',stage='capability',attachments=len(h['attachments']))
+   raise pdf_ops.Gap('drawing')
  missing=[str(i+1) for i,a in enumerate(h['attachments']) if a['typ']==-1]
  if missing:
   h['retry_text']=t;store()
@@ -340,7 +367,7 @@ def handle(v):
   reply(f'等待已结束，{detail}。本次未生成文件，请发齐后重新发送指令。')
   return
  if t=='帮助':
-  reply('发题目或照片后说明要求。出题会先逐轮确认，回复“全部是”采用建议。PDF 支持提取、合并、拆分、删除、排序、转图片。可发：替换 编号、取消任务、新建会话、继续上次任务、我的文件、取文件 编号、删除我的记录。群内回复和取回的文件所有成员可见。');return
+  reply('发“我的任务”可查看暂存任务，发“恢复任务 2”按编号恢复。发题目或照片后说明要求。出题会先逐轮确认，回复“全部是”采用建议。PDF 支持提取、合并、拆分、删除、排序、转图片。可发：替换 编号、取消任务、新建会话、继续上次任务、我的文件、取文件 编号、删除我的记录。群内回复和取回的文件所有成员可见。');return
  if t=='历史题型库':
   reply('、'.join(read(D/'control'/'topics.json',[])) or '暂无历史题型。');return
  if t.startswith('【月度题目】') and len(t)>6:
@@ -501,16 +528,11 @@ def clean(now):
  for p in (D/'users').iterdir():
   if p.is_dir():
    h=retain(p,now)
-   if h.get('previous'):
-    prev=h['previous']
-    for k,days in [('history',RECORDS),('attachments',ATTACHMENTS)]:
-     prev[k]=[e for e in prev.get(k,[]) if now-e['ts']<days*86400]
-    for k in ('pending','last'):
-     if prev.get(k) and now-prev[k]['ts']>=RECORDS*86400:prev.pop(k)
-   if not any(h.get(k) for k in ['failure','blocked','previous','pending','last','history','attachments','math','files']):
+   if not any(h.get(k) for k in ['failure','blocked','shelf','pending','last','history','attachments','math','files']):
     (p/'state.json').unlink(missing_ok=True)
    else:save(p/'state.json',h)
 GAPS={
+ 'drawing':('图片生成工具','可改发“给我手抄报的文字和布局建议”，或用绘图工具制作线稿。'),
  'forward':('合并转发文件读取工具','请将原文件逐个发送，再说明任务。'),
  'renderer':('PDF 渲染工具','请先发原页截图。'),
  'skill':('专项处理 Skill','请把任务拆成具体步骤，或联系管理员补充 Skill。'),
@@ -632,7 +654,10 @@ def dispatch(jobs, now):
    if cancel:
     p.unlink(missing_ok=True)
     continue
-   if incoming and now<v['queued']+attachment_wait.MAX_WAIT:
+   if state=='wait' and later and later[0][1]['typ']==1 and (tasks.choose(h,later[0][1]['text']) is not None or
+      tasks.standalone(later[0][1]['text']) and not attachment_wait.required(later[0][1]['text'])):
+    v['park_wait']=True
+   elif incoming and now<v['queued']+attachment_wait.MAX_WAIT:
     p,v=incoming
    elif state=='wait':
     if not v.get('notified') and now-v['queued']>=15:

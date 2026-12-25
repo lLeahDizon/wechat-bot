@@ -207,6 +207,39 @@ with tempfile.TemporaryDirectory() as tmp:
   w.handle(msg('材料讲了什么？','read'))
   assert not route.call_args.args[1] and extract.call_count==1 and answer.call_args.args[1]==extract.return_value
  print('PASS: short page commands, metadata routing, on-demand reading and valid Unicode')
+ poster='绘制一张手抄报，要求图文并茂，A4大小，横向制作。做个线稿出来'
+ with patch.object(w,'available',return_value=True),patch.object(w,'model',side_effect=AssertionError('unexpected model')),patch.object(w,'ask',return_value=dict(questions='Q1',plan='数学练习',ready=True)):
+  for n in range(5):repeat_file('switch',n,str(n),'test.pdf')
+  w.handle(msg('页码1','switch'))
+  plan=get('switch')['pdf']['task']
+  problem=msg(poster,'switch')
+  w.run(d/'dummy',problem)
+  alert=w.read(d/'control/events'/(w.sha('event:'+problem['key'])[:12]+'.json'),{})
+  assert alert['reason']=='drawing' and not get('switch').get('pdf')
+  w.handle(msg('请出一套数学题','switch'))
+  assert get('switch')['pending'] and not get('switch')['attachments']
+  w.handle(msg('继续之前的PDF','switch'))
+  assert get('switch')['pdf']['task']==plan and not get('switch').get('pending')
+  w.handle(msg('恢复任务 2','stranger'))
+  assert not get('stranger').get('pending')
+  w.handle(msg('继续之前的数学练习','switch'))
+  assert get('switch')['pending']['plan']=='数学练习'
+  st=get('switch')
+  st['pending']['ts']-=1801
+  w.save(w.userdir('switch')/'state.json',st)
+  w.handle(msg('确认','switch'))
+  assert not get('switch').get('pending') and not get('switch')['files']
+  w.handle(msg('继续之前的PDF，取第2页','switch'))
+  assert get('switch')['pdf']['task']['pages']=='2' and not get('switch')['files']
+  w.handle(msg('全部是','switch'))
+  assert len(get('switch')['files'])==1
+  r=put('interrupt')
+  put('interrupt',1,poster)
+  step();step()
+  assert not r.exists() and get('interrupt')['shelf'][0]['data']['waiting']==original
+  w.handle(msg('删除我的记录','switch'))
+  assert not get('switch')
+ print('PASS: new intent interrupts PDF and waiting, isolated history, restore, expiry, drawing notice, deletion')
  user='conversation'
  calls=[]
  def say(t,ref=None,uid=user):
