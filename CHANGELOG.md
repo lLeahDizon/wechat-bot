@@ -4,6 +4,8 @@ User-facing bot changes are recorded here in reverse chronological order. Dates 
 
 ## Unreleased
 
+- 家庭作业群保留每批首次上传的相同文件。无待确认方案时直接提示下一步，避免将孤立确认词及附件发给模型。
+
 - 家庭作业群可先发指令再发附件。最多等候两分钟，静默五秒后核对，缺件时不生成替代文档。补充脱敏错误阶段。
 
 - 家庭作业支持本地 PDF 页操作、按编号补发和顺序确认。能力缺失时在群内提示，脱敏事件保留七天。

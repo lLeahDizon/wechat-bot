@@ -51,11 +51,14 @@ with tempfile.TemporaryDirectory() as tmp:
   prompt=route.call_args.args[0]
   assert w.skill('english') in prompt and w.skill('grilling') in prompt and w.skill('mathematics') not in prompt
  print('PASS: chat and grilling prompt isolation')
- import shutil,zipfile,json
+ import zipfile,json
  from unittest.mock import MagicMock
+ def fixture(key,content):
+  # Distinct synthetic files for distinct slots, even with identical visible pages.
+  (d/'inbox'/(key+'.bin')).write_bytes((d/'test.pdf').read_bytes()+b'\n%'+content.encode()+b'\n')
  def upload(n,fail=False):
   v=msg(n,'pdf');v.update(typ=-1 if fail else 49,text='',label=n+'.pdf')
-  if not fail:shutil.copyfile(d/'test.pdf',d/'inbox'/(v['key']+'.bin'))
+  if not fail:fixture(v['key'],n)
   w.handle(v)
  def state():return w.read(d/'users'/'pdf'/'state.json',{})
  with patch.object(w,'model',side_effect=AssertionError('no external call')):
@@ -103,7 +106,7 @@ with tempfile.TemporaryDirectory() as tmp:
  def put(uid,kind=1,text=original):
   key=w.sha(uid+str(len(sent)))
   sent.append(key)
-  if kind==49:shutil.copyfile(d/'test.pdf',d/'inbox'/(key+'.bin'))
+  if kind==49:fixture(key,key)
   f=d/'inbox'/('%06d.json'%len(sent))
   w.save(f,dict(uid=uid,typ=kind,key=key,text=text,ts=clock[0],queued=clock[0],admin=False))
   return f
@@ -150,3 +153,35 @@ with tempfile.TemporaryDirectory() as tmp:
   assert (record['attachments'],record['route'],record['stage'],record['reason'],record['attempt'])==(0,'generate_pdf','render','overflow',2)
   assert event['text'] not in str(record)
  print('PASS: redacted stage, route, attachment count and validation cause')
+ def repeat_file(user,seq,content,label):
+  v=msg(str(seq),user)
+  v.update(text='',typ=49,label=label)
+  fixture(v['key'],content)
+  w.handle(v)
+ with patch.object(w,'model',side_effect=AssertionError('unexpected model')) as model:
+  for n in range(5):repeat_file('dup',n,str(n),'same.pdf')
+  first=get('dup')['attachments']
+  assert len(first)==5
+  w.handle(msg(original,'dup'))
+  plan=get('dup')['pdf']
+  for n in range(5):repeat_file('dup',n+10,str(n),'renamed.pdf')
+  assert get('dup')['pdf']==plan and get('dup')['attachments']==first
+  w.handle(msg('全部是','dup'))
+  assert len(get('dup')['files'])==1
+  repeat_file('other-user',1,'0','different.pdf')
+  assert len(get('other-user')['attachments'])==1
+  old=[]
+  for n in range(10):
+   key=w.sha('legacy'+str(n))
+   fixture(key,str(n%5))
+   old.append(dict(ts=time.time(),typ=49,key=key))
+  w.save(w.userdir('legacy')/'state.json',dict(attachments=old))
+  with patch.object(w,'extract',side_effect=AssertionError('no extraction')):
+   v=msg('全部是','legacy')
+   w.handle(v)
+   reply=w.read(d/'out'/(w.sha(v['key']+':1')[:32]+'.json'),{})['text']
+   assert '没有待确认' in reply and '5 份' in reply
+  assert [a['key'] for a in get('legacy')['attachments']]==[a['key'] for a in old[:5]]
+  assert all((d/'inbox'/(a['key']+'.bin')).exists() for a in old)
+  assert not model.called
+ print('PASS: renamed duplicates, identical names, isolation, active plan and orphan confirmation, 10 to 5')

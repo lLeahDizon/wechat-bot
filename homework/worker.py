@@ -48,6 +48,7 @@ def obj(prompt,inputs=None,web=False):
 RULES=skill('conversation')
 def classify(t):
  return bool(re.search(r'出.{0,10}题|出一[页套份]|[练试考]卷|默写|练习|仿题|组卷|命题|习题|随堂测|生成.{0,10}题|再来一套',t))
+def numbered_yes(t):return re.fullmatch(r'(?:(?:Q?\d+(?:-Q?\d+)?[=＝](?:是|采用|同意))[;； ]*)+',t,re.I)
 def yes(t):return bool(re.fullmatch(r'全部是|全部同意|是|好[的]?|可以|同意|确认(?:生成)?|按建议(?:执行)?|都可以|开始生成',t.strip(' *。！!')))
 def ask(context,inputs):
  result=obj(RULES+scenario(context, bool(inputs))+skill('grilling')+context,inputs)
@@ -89,12 +90,33 @@ def userdir(uid):
 def retain(p,now):
  h=read(p/'state.json',{})
  if any(now-a['ts']>=ATTACHMENTS*86400 for a in h.get('attachments',[])):
-  for k in ('replace','retry_text','pdf'):h.pop(k,None)
+  for k in ('replace','retry_text','pdf','pending'):h.pop(k,None)
  for key,days in [('history',RECORDS),('attachments',ATTACHMENTS),('files',RECORDS),('math',RECORDS)]:
   h[key]=[a for a in h.get(key,[]) if now-a['ts']<days*86400]
  for field in ['pending','previous','last']:
   if now-h.get(field,{}).get('ts',0)>=RECORDS*86400:h.pop(field,None)
  return h
+def fingerprint(item):
+ if item['typ']==-1:return None
+ path=D/'inbox'/(item['key']+'.bin')
+ if not path.is_file():return None
+ if not item.get('sha256'):
+  digest=hashlib.sha256()
+  with path.open('rb') as stream:
+   for block in iter(lambda:stream.read(1024*1024),b''):digest.update(block)
+  item['sha256']=digest.hexdigest()
+ return item['sha256']
+
+def unique_attachments(items):
+ seen=set()
+ result=[]
+ for item in items:
+  digest=fingerprint(item)
+  if digest and digest in seen:continue
+  if digest:seen.add(digest)
+  result.append(item)
+ return result
+
 def extract(h):
  out=[]
  for a in h['attachments']:
@@ -124,12 +146,27 @@ def handle(v):
  if v['typ']==-3:raise pdf_ops.Gap('audio')
  if v['typ']==-2:
   raise pdf_ops.Gap('forward')
+ if h['attachments'] and t not in ('删除我的记录','清空附件','取消任务','取消'):
+  unique=unique_attachments(h['attachments'])
+  if len(unique)!=len(h['attachments']):
+   h['attachments']=unique
+   for field in ('pending','pdf','replace','retry_text'):h.pop(field,None)
+   save(p/'state.json',h)
  if h.pop('blocked',False):
   h['attachments'].append(dict(ts=now,typ=-1,key='legacy',label=''))
  if v['typ']!=1:
   incoming=dict(ts=v['ts'],received=now,key=tag,typ=v['typ'],label=v.get('label',''))
   slots=h['attachments']
   index=h.pop('replace',None)
+  digest=fingerprint(incoming)
+  duplicate=next((i for i,a in enumerate(slots) if digest and a.get('sha256')==digest),None)
+  if duplicate is not None:
+   if index is not None and index!=duplicate:
+    h['replace']=index
+    reply(f'与第 {duplicate+1} 份相同，未覆盖第 {index+1} 份，请补发正确文件。')
+   elif any(a['typ']==-1 for a in slots):
+    reply(f'第 {duplicate+1} 份已收到，仍需补发失败的文件。')
+   store();return
   missing=[i for i,a in enumerate(slots) if a['typ']==-1]
   if index is None and v['typ']!=-1:
    index=next((i for i in missing if incoming['label'] and slots[i].get('label')==incoming['label']),None)
@@ -195,6 +232,10 @@ def handle(v):
   elif t=='恢复月报' and (D/'control'/'cutover').exists():(D/'control'/'monthly.enabled').touch()
   else:reply('月报尚未完成切换。');return
   reply('设置已更新。');return
+ if (yes(t) or numbered_yes(t)) and not h.get('pdf') and not h.get('pending'):
+  count=sum(a['typ']!=-1 for a in h['attachments'])
+  hint=f'已保留 {count} 份附件，请直接说明任务，例如“每份 PDF 提取第一页并合并”，无需重发。' if count else '请先发送任务要求。'
+  reply('当前没有待确认的方案。'+hint);store();return
  missing=[str(i+1) for i,a in enumerate(h['attachments']) if a['typ']==-1]
  if missing:
   h['retry_text']=t;store()
@@ -268,7 +309,7 @@ def handle(v):
  if re.search('历史|题型库|之前所有|以往|过去',t):pref+=' 共享题型库：'+str(read(D/'control'/'topics.json',[]))
  ctx=json.dumps(dict(偏好=pref,本人对话=h['history'][-12:],上次任务=h.get('last'),待确认=h.get('pending'),引用=v.get('quote'),当前请求=t),ensure_ascii=False)
  pending=h.get('pending')
- if pending and (yes(t) or re.fullmatch(r'(?:(?:Q?\d+(?:-Q?\d+)?[=＝](?:是|采用|同意))[;； ]*)+',t,re.I) and set(re.findall(r'Q(\d+)',pending['questions']))==set(re.findall(r'Q(\d+)',t.upper()))) and pending.get('ready') is True:
+ if pending and (yes(t) or numbered_yes(t) and set(re.findall(r'Q(\d+)',pending['questions']))==set(re.findall(r'Q(\d+)',t.upper()))) and pending.get('ready') is True:
   action='generate'
  elif pending or classify(t) or (h.get('last') and re.search('再来|再出|改成|重新生成|再加|换一套|调整排版',t)):
   action='ask'
