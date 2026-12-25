@@ -185,3 +185,57 @@ with tempfile.TemporaryDirectory() as tmp:
   assert all((d/'inbox'/(a['key']+'.bin')).exists() for a in old)
   assert not model.called
  print('PASS: renamed duplicates, identical names, isolation, active plan and orphan confirmation, 10 to 5')
+ user='conversation'
+ calls=[]
+ def say(t,ref=None,uid=user):
+  calls.append(t)
+  v=msg(t,uid);v['key']=w.sha(v['key']+str(len(calls)));v['file_ref']=ref
+  w.handle(v)
+  return w.read(d/'out'/(w.sha(v['key']+':1')[:32]+'.json'),{}).get('text')
+ with patch.object(w,'model',side_effect=AssertionError('unexpected model')) as model:
+  for i in range(2):repeat_file(user,i,str(i),'test.pdf')
+  say(original);say('顺序 2,1');say('全部是')
+  first=get(user)['files'][0]
+  ref=w.sha('test-ref')
+  w.save(d/'receipts'/('ref-'+ref+'.json'),dict(file=first['file']))
+  assert not say('再取第二页')
+  second=get(user)['files'][-1]
+  assert second['origin']['task']==dict(op='提取',pages='2',order=[2,1])
+  assert '告诉我' in say('已经做了第三页',ref)
+  assert len(get(user)['files'])==2
+  assert '没能对应' in say('再取第二页',ref,'someone-else')
+  assert '没能对应' in say('再取第三页',w.sha('unknown'))
+  assert not say('帮我换成 Word',ref)
+  assert get(user)['files'][-1]['file'].endswith('.docx')
+  from docx import Document
+  assert len(Document(str(d/'files'/get(user)['files'][-1]['file'])).inline_shapes)==2
+  for text in ('[破涕为笑]','收到','谢谢','哈哈','😂'):assert not say(text)
+  assert '已结束' in say('结束当前任务')
+  assert not get(user).get('last') and len(get(user)['files'])==3
+  assert '请指定' in say('再取页码4生成一份')
+  assert not say('再取第三页',ref)
+  assert get(user)['files'][-1]['origin']['task']['pages']=='3'
+  assert not model.called
+ print('PASS: PDF continuation, explicit quote, status, quiet, termination, Word, user isolation')
+ with patch.object(w.threading,'Timer') as clock_timer,patch.object(w,'queue') as send:
+  fast=msg('帮助','fast')
+  w.run(d/'dummy',fast)
+  assert clock_timer.call_args.args[0]==15 and clock_timer.return_value.cancel.called
+  assert send.call_count==1 and '1/3' not in send.call_args.args[1]
+  send.reset_mock()
+  def slow(v):
+   clock_timer.call_args.args[1]()
+  with patch.object(w,'handle',side_effect=slow):
+   w.run(d/'dummy',msg('制作文档','slow'))
+  assert send.call_count==1 and send.call_args.args[0].endswith('progress')
+  send.reset_mock()
+  def stop(v):
+   w.save(d/'inbox/stop.json',msg('停止处理','stop'))
+   w.finish(v)
+   raise AssertionError('cancel missed')
+  with patch.object(w,'handle',side_effect=stop):
+   w.run(d/'dummy',msg('制作文档','stop'))
+  assert not send.called
+  (d/'inbox/stop.json').unlink()
+ assert '排版' in say('为什么没有执行成功',uid='trace')
+ print('PASS: one progress at 15s, fast completion, in-flight stop, explain failure')

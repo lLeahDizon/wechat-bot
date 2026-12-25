@@ -216,3 +216,36 @@ if __name__=='__main__':
         print(json.dumps({'error':str(exc)}))
     except ImportError:
         print(json.dumps({'gap':True}))
+
+
+def to_word(source, dest):
+    """Place the exact rendered pages in Word, with no OCR or reflow."""
+    import tempfile
+    import io
+    from docx import Document
+    from docx.shared import Mm, Pt
+    from PIL import Image
+    with tempfile.TemporaryDirectory() as td:
+        archive=Path(td)/'pages.zip'
+        process([source],dict(op='转图片',order=[1],pages=''),archive)
+        doc=Document()
+        section=doc.sections[0]
+        section.page_width,section.page_height=Mm(210),Mm(297)
+        section.left_margin=section.right_margin=section.top_margin=section.bottom_margin=Mm(6)
+        with zipfile.ZipFile(archive) as z:
+            for i,n in enumerate(z.namelist()):
+                data=z.read(n)
+                with Image.open(io.BytesIO(data)) as image:
+                    width=min(196,278*image.width/image.height)
+                p=doc.add_paragraph()
+                p.alignment=1
+                p.paragraph_format.page_break_before=i>0
+                p.paragraph_format.space_after=p.paragraph_format.space_before=Pt(0)
+                p.paragraph_format.line_spacing=1
+                p.add_run().add_picture(io.BytesIO(data),width=Mm(width))
+            target=Path(td)/'result.docx'
+            doc.save(target)
+            if target.stat().st_size>=45000000 or len(Document(target).inline_shapes)!=len(z.namelist()):
+                raise RequestError('Word 文件过大或缺页，请分批转换。')
+            import shutil
+            shutil.copyfile(target,dest)

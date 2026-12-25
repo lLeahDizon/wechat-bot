@@ -34,3 +34,17 @@ class Incoming(unittest.TestCase):
             self.assertEqual([r['label'] for r in rows],['1.pdf','2.pdf',''])
             self.assertEqual([r['typ'] for r in rows],[49,49,-2])
             self.assertEqual(download.call_count,3)
+            (root/'receipts').mkdir()
+            filename='a'*64+'.pdf'
+            key='b'*32
+            env['links'][key]=(filename,99999999999)
+            with patch('os.chown'):
+                env['link_file'](key,filename,{'serverMessageId':'test-server-id'})
+                ref=env['sha']('test-server-id')
+                self.assertEqual(json.loads((root/'receipts'/('ref-'+ref+'.json')).read_text())['file'],filename)
+                q=item(4,57)
+                q['quote']=dict(type=49,appMessageType=6,direction='outgoing',serverId='test-server-id')
+                entries.insert(0,q)
+                receive()
+                row=json.loads(sorted((root/'inbox').glob('*.json'))[-1].read_text())
+                self.assertEqual(row['file_ref'],ref)
