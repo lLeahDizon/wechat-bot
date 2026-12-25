@@ -92,6 +92,12 @@ with tempfile.TemporaryDirectory() as tmp:
    except RuntimeError as e:assert str(e)=='HTTP_'+str(status)
    else:raise AssertionError()
    assert post.call_count==calls
+  r.status_code=200
+  r.json.return_value={'output_text':'ok'}
+  assert w.model('中文\ud800',[dict(type='input_text',text='\udfff\ud83d\ude00𠮷')])=='ok'
+  payload=post.call_args.kwargs['json']
+  json.dumps(payload,ensure_ascii=False).encode('utf8')
+  assert [i['text'] for i in payload['input'][0]['content']]==['中文�','�😀𠮷']
  print('PASS: alert deduplication, 7 day expiry, bounded HTTP retries')
 
  with patch.object(w,'available',return_value=True),patch.object(w,'obj',return_value={'action':'unsupported','need':'schedule'}):
@@ -185,6 +191,22 @@ with tempfile.TemporaryDirectory() as tmp:
   assert all((d/'inbox'/(a['key']+'.bin')).exists() for a in old)
   assert not model.called
  print('PASS: renamed duplicates, identical names, isolation, active plan and orphan confirmation, 10 to 5')
+ with patch.object(w,'model',side_effect=AssertionError('local only')),patch.object(w,'extract',side_effect=AssertionError('no extraction')):
+  for n in range(5):repeat_file('short',n,str(n),'sample.pdf')
+  for text,number in [('页码2','2'),('第三页','3')]:
+   w.handle(msg(text,'short'))
+   assert get('short')['pdf']['task']==dict(order=[1,2,3,4,5],pages=number,op='提取')
+   assert not get('short')['files']
+  w.handle(msg('确认','short'))
+  assert len(get('short')['files'])==1
+ repeat_file('read',1,'a','sample.pdf')
+ with patch.object(w,'available',return_value=True),patch.object(w,'obj',return_value={'action':'silent'}) as route,patch.object(w,'extract',return_value=[dict(type='input_text',text='fixture')]) as extract,patch.object(w,'model',return_value='ok') as answer:
+  w.handle(msg('这是给小明的','read'))
+  assert not extract.called and not route.call_args.args[1]
+  route.return_value={'action':'read'}
+  w.handle(msg('材料讲了什么？','read'))
+  assert not route.call_args.args[1] and extract.call_count==1 and answer.call_args.args[1]==extract.return_value
+ print('PASS: short page commands, metadata routing, on-demand reading and valid Unicode')
  user='conversation'
  calls=[]
  def say(t,ref=None,uid=user):
