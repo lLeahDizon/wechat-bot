@@ -8,7 +8,7 @@ import unittest
 class Release(unittest.TestCase):
     def test_switch(self):
         source = Path(__file__).resolve().parents[1]
-        for mode in ("missing", "busy", "ok", "failure"):
+        for mode in ("missing", "busy", "ok", "failure", "slow", "timeout"):
             with self.subTest(mode=mode), TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 live = root / "homework-bot"
@@ -31,7 +31,9 @@ class Release(unittest.TestCase):
                     script = script.replace(prefix, tmp + "/")
                 runner = root / "simulate.sh"
                 runner.write_text(script)
-                commands = dict(flock=":", sha256sum=":", docker=":", systemctl=
+                commands = dict(flock=":", sha256sum=":", sleep=":", docker=
+                    'if [[ $MODE == slow && ! -e "$ROOT/waited" ]]; then touch "$ROOT/waited"; exit 1; fi\n'
+                    'if [[ $MODE == timeout && -e "$ROOT/homework-bot/REVISION" ]]; then exit 1; fi', systemctl=
                     'echo "$1" >> "$ROOT/events"\n'
                     'if [[ $MODE == failure && $1 == start && -f "$ROOT/homework-bot/REVISION" ]]; then exit 1; fi')
                 for name, body in commands.items():
@@ -40,8 +42,8 @@ class Release(unittest.TestCase):
                     tool.chmod(0o755)
                 result = subprocess.run(["bash", runner, rev], capture_output=True,
                     env=dict(os.environ, PATH=tmp+":"+os.environ["PATH"], ROOT=tmp, MODE=mode))
-                self.assertEqual(result.returncode == 0, mode == "ok", result.stderr)
-                self.assertEqual((live / "REVISION").exists(), mode == "ok")
-                self.assertEqual((root / "events").exists(), mode in ("ok", "failure"))
-                if mode == "failure":
+                self.assertEqual(result.returncode == 0, mode in ("ok", "slow"), result.stderr)
+                self.assertEqual((live / "REVISION").exists(), mode in ("ok", "slow"))
+                self.assertEqual((root / "events").exists(), mode in ("ok", "failure", "slow", "timeout"))
+                if mode in ("failure", "timeout"):
                     self.assertIn(b"restored previous version", result.stderr)

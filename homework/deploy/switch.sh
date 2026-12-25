@@ -27,8 +27,16 @@ fi
 test ! -e "$backup.previous"
 printf 'backup=%s\n' "$backup"
 ready() {
-  systemctl is-active --quiet homework-agent && systemctl is-active --quiet homework-relay &&
-    docker exec homework-agent python -c 'import worker as w; assert w.available()'
+  local attempt
+  for attempt in {1..30}; do
+    if systemctl is-active --quiet homework-agent && systemctl is-active --quiet homework-relay &&
+       docker exec homework-agent python -c 'import worker as w; assert w.available()' 2>/dev/null; then
+      return 0
+    fi
+    sleep 1
+  done
+  echo 'worker did not become ready' >&2
+  return 1
 }
 restore() {
   trap - ERR
