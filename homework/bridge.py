@@ -54,7 +54,7 @@ def send(p):
  if 'text' in a:
   r=wx('messages','send',GROUP,'--text',a['text'][:3500],'--idempotency-key','family-'+p.stem)
  else:
-  ext=a['ext'];assert ext in ['docx','pdf','xlsx','zip']
+  ext=a['ext'];assert ext in ['docx','pdf','xlsx','zip','png']
   f=D/'out'/(p.stem+'.'+ext)
   if not stat.S_ISREG(f.lstat().st_mode) or not 0<f.stat().st_size<45000000:raise ValueError()
   r=transfer(f,re.sub(r'[^\w-]','',a['name'])[:45]+'.'+ext,True)
@@ -64,7 +64,7 @@ def send(p):
  p.unlink()
  if 'ext' in a:
   f.unlink(missing_ok=True)
-  if re.fullmatch(r'[a-f0-9]{64}\.(pdf|docx|xlsx|zip)',a.get('source','')):
+  if re.fullmatch(r'[a-f0-9]{64}\.(pdf|docx|xlsx|zip|png)',a.get('source','')):
    links[p.stem]=(a['source'],time.monotonic()+120)
    link_file(p.stem,a['source'],r)
 def receive():

@@ -5,15 +5,15 @@ import conversation as c
 TIMEOUT = 30 * 60
 FIELDS = ('pdf','pending','last','retry_text','replace','attachments','blocked','waiting')
 TOPICS = ('数学','语文','英语','手抄报','线稿','默写','口算','分数','作文','阅读','试卷','练习','PDF','Word','Excel','图片','视频')
-DRAW = re.compile(r'线稿|手抄报|插画|海报|绘画|画一[幅张个]|生成.{0,5}(图片|图像)')
+DRAW = re.compile(r'线稿|手抄报|插画|海报|绘画|涂色画|涂色图|思维导图|画一[幅张个]|生成.{0,5}(图片|图像)')
 NEW = re.compile(r'新任务|另一个需求|换个话题|手抄报|线稿|帮我写|写一|画一|做一|制作|请问|是什么|为什么|怎么|如何|[？?]|出一|出.{0,8}题|默写|试卷|练习|生成')
 RESUME = re.compile(r'^(?:请|帮我|再)*(?:继续|恢复|接着|再处理|重新处理)(?:处理|做)?(.*)$')
 CORRECTION = re.compile(r'^(?:Q?\d+\s*[=＝]|改成|改为|改一下|换成|再加|增加|减少|不要|只要|保持|按照|补充|调整|还是用|每页|题量|难度)',re.I)
 
 
 def drawing(t):
-    return bool(DRAW.search(t) and not re.search(r'怎么|如何|建议|思路|文字|文案|教程|排版方案|步骤|能不能|可以吗|是什么|[？?]',t)
-                and re.search(r'做|画|绘制|生成|制作|出一|来一|给我',t))
+    return bool(DRAW.search(t) and not re.search(r'怎么|如何|建议|思路|只要文字|文案|教程|排版方案|步骤|能不能|是什么|支持吗|转图片|转为图片|转(?:成|为)?(?:PDF|pdf|Word)|不要画|不用画|不需要画',t)
+                and re.search(r'做|画|绘制|生成|制作|出一|来一|给我|设计|帮我|想要|我要|线稿$|思维导图$|手抄报$|海报$',t))
 
 
 def standalone(t):
@@ -23,13 +23,16 @@ def standalone(t):
 def unrelated(h,t,operation,linked):
     if c.SELECT.match(t):
         return False
-    if drawing(t):return True
+    if drawing(t):
+        if (h.get('pending') or {}).get('art') and not re.search('新任务|另一个需求|换个话题',t):return False
+        return bool(h.get('pdf') or h.get('pending') or h.get('last') or h.get('retry_text') or 'replace' in h)
     if h.get('pdf'):
         if c.page_number(t) is not None or re.match(r'^(?:文件)?(?:页码|页序|顺序|文件序号|全部页|所有页)',t):
             return False
         return not operation or bool(re.search('怎么|如何|为什么|是什么|教程',t))
     if h.get('pending'):
         if re.search('换个话题|新任务|另一个需求',t):return True
+        if h['pending'].get('art') and re.search(r'横向|竖向|纵向|黑白|彩色|打印|线稿|格式|改为|标题|PNG',t,re.I) and not re.search('试卷|练习|出题',t):return False
         if CORRECTION.search(t) or re.search('再来|再出|重新生成|换一套|再加|调整排版',t):
             return False
         return standalone(t) or bool(operation)

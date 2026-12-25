@@ -48,3 +48,13 @@ class Incoming(unittest.TestCase):
                 receive()
                 row=json.loads(sorted((root/'inbox').glob('*.json'))[-1].read_text())
                 self.assertEqual(row['file_ref'],ref)
+                (root/'out').mkdir()
+                png=root/'out'/(key+'.png')
+                png.write_bytes(b'fixture')
+                task=png.with_suffix('.json')
+                task.write_text(json.dumps(dict(ext='png',source='a'*64+'.png',name='线稿')))
+                upload=Mock(return_value=dict(state='accepted',serverMessageId='png-id'))
+                receive.__globals__['transfer']=upload
+                env['send'](task)
+                upload.assert_called_once_with(png,'线稿.png',True)
+                self.assertFalse(task.exists())

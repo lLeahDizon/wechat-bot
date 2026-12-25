@@ -207,15 +207,18 @@ with tempfile.TemporaryDirectory() as tmp:
   w.handle(msg('材料讲了什么？','read'))
   assert not route.call_args.args[1] and extract.call_count==1 and answer.call_args.args[1]==extract.return_value
  print('PASS: short page commands, metadata routing, on-demand reading and valid Unicode')
+ draft=dict(kind='poster',plan='丰收稻田',title='我的家乡',format='png',landscape=True,outline=True,sections=['稻田金黄，丰收在望。','一粥一饭，当思来之不易。'],ready=True)
  poster='绘制一张手抄报，要求图文并茂，A4大小，横向制作。做个线稿出来'
  with patch.object(w,'available',return_value=True),patch.object(w,'model',side_effect=AssertionError('unexpected model')),patch.object(w,'ask',return_value=dict(questions='Q1',plan='数学练习',ready=True)):
   for n in range(5):repeat_file('switch',n,str(n),'test.pdf')
   w.handle(msg('页码1','switch'))
   plan=get('switch')['pdf']['task']
   problem=msg(poster,'switch')
-  w.run(d/'dummy',problem)
-  alert=w.read(d/'control/events'/(w.sha('event:'+problem['key'])[:12]+'.json'),{})
-  assert alert['reason']=='drawing' and not get('switch').get('pdf')
+  with patch.object(w,'obj',return_value=draft) as planner:
+   w.run(d/'dummy',problem)
+   assert planner.call_args.kwargs['engine']==w.PLAN
+   assert w.skill('grilling') in planner.call_args.args[0]
+   assert get('switch')['pending']['art'] and not get('switch').get('pdf')
   w.handle(msg('请出一套数学题','switch'))
   assert get('switch')['pending'] and not get('switch')['attachments']
   w.handle(msg('继续之前的PDF','switch'))
@@ -235,11 +238,51 @@ with tempfile.TemporaryDirectory() as tmp:
   assert len(get('switch')['files'])==1
   r=put('interrupt')
   put('interrupt',1,poster)
-  step();step()
+  with patch.object(w,'obj',return_value=draft):step();step()
   assert not r.exists() and get('interrupt')['shelf'][0]['data']['waiting']==original
   w.handle(msg('删除我的记录','switch'))
   assert not get('switch')
  print('PASS: new intent interrupts PDF and waiting, isolated history, restore, expiry, drawing notice, deletion')
+ from PIL import Image,ImageDraw
+ import io,base64
+ from pypdf import PdfReader
+ assert w.intent_model('你好')==w.CHAT and w.intent_model('设计活动计划')==w.PLAN and w.intent_model('分析数学题')==w.MODEL
+ sample=Image.new('RGB',(1536,1024),'white')
+ ImageDraw.Draw(sample).ellipse((300,60,1250,950),outline='black',width=20)
+ buf=io.BytesIO();sample.save(buf,'PNG')
+ result={'output':[dict(type='image_generation_call',result=base64.b64encode(buf.getvalue()).decode())]}
+ with patch.object(Path,'read_text',return_value='test'),patch.object(w.requests,'post') as post:
+  res=post.return_value.__enter__.return_value
+  res.status_code=503
+  try:w.model('test',canvas='1536x1024')
+  except RuntimeError:pass
+  assert post.call_count==1
+  res.status_code=200;res.json.return_value=result
+  sample=w.model('test',canvas='1536x1024')
+  assert post.call_args.kwargs['json']['tool_choice']=={'type':'image_generation'}
+ with patch.object(w,'available',return_value=True),patch.object(w,'obj',return_value=draft) as planner,patch.object(w,'model',return_value=sample) as draw:
+  w.handle(msg(poster,'art'))
+  w.handle(msg('确认','other-art'))
+  assert not draw.called and not get('art')['files']
+  planner.return_value={'ok':True}
+  confirmed=msg('确认','art')
+  w.handle(confirmed);w.handle(confirmed)
+  assert draw.call_count==1 and draw.call_args.kwargs['canvas']=='1536x1024'
+  f=d/'files'/get('art')['files'][0]['file']
+  with Image.open(f) as im:assert im.size==(3508,2480) and im.format=='PNG'
+  planner.return_value=dict(draft,kind='map',sections=['春','夏','秋','冬'],landscape=False,format='pdf')
+  w.handle(msg('画一张四季思维导图','map'))
+  planner.return_value={'ok':True}
+  w.handle(msg('全部是','map'))
+  assert draw.call_count==1
+  pdf=PdfReader(str(d/'files'/get('map')['files'][0]['file']))
+  assert len(pdf.pages)==1 and abs(float(pdf.pages[0].mediabox.width)-595)<1 and abs(float(pdf.pages[0].mediabox.height)-842)<1
+  planner.return_value=draft
+  w.handle(msg(poster,'reject'))
+  planner.return_value={'ok':False}
+  w.run(d/'dummy',msg('全部是','reject'))
+  assert not get('reject')['files'] and not get('reject').get('pending')
+ print('PASS: routing, confirmation isolation, single image attempt, PNG, A4 map PDF, review rejection')
  user='conversation'
  calls=[]
  def say(t,ref=None,uid=user):
