@@ -19,8 +19,8 @@ if test -f "$next/REVISION"; then
 fi
 backup="$base/backup-$(date +%s)"
 test ! -e "$backup"
-busy() { find /var/lib/homework-bot/{inbox,out} -name '*.json' -print -quit | grep -q .; }
-busy && exit 3
+pending=$(find /var/lib/homework-bot/{inbox,out} -name '*.json' -print -quit)
+if [[ -n "$pending" ]]; then echo 'pending messages' >&2; exit 3; fi
 if test -f "$live/SHA256SUMS"; then
   (cd "$live" && sha256sum -c SHA256SUMS >/dev/null)
 fi
