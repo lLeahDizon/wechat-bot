@@ -535,6 +535,7 @@ class QuotaBoundaryTests(unittest.TestCase):
         self.assertIn("'prolite'", sql)
         self.assertIn("account_limit_exceeded", sql)
         self.assertIn("FROM provider_accounts a", sql)
+        self.assertIn("1 AS identity_count", sql)
         self.assertNotIn("VALUES (1", sql)
         self.assertNotIn("credentials", sql.split("SELECT account_count", 1)[1])
         self.assertNotIn("identity_fingerprint", sql.split("SELECT account_count", 1)[1])

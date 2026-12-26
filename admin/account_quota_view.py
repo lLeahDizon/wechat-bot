@@ -127,7 +127,7 @@ def view_sql(bindings=None):
  SELECT * FROM ranked
  WHERE record_order=1 OR latest_record_order < {MAX_RECORDS_PER_ACCOUNT}
 ), projected AS (
- SELECT s.identity_count AS account_count,s.identity_count,s.unidentified_records,
+ SELECT s.identity_count AS account_count,1 AS identity_count,s.unidentified_records,
   s.account_limit_exceeded,
   l.id,l.extra,l.quota_observed_epoch,l.short_window,l.weekly_window,
   l.account_slot,l.plan_code,l.record_order,l.identity_records
