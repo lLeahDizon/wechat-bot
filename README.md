@@ -186,14 +186,19 @@ questions are clarified. Ordinary account quota replies and a short development
 recommendation use no model call; explicit detailed follow-ups use at most one
 ordinary model call and retain the locally verified quota figures.
 
-The dedicated `bot_diagnostics.account_quota` view pins two verified upstream
-identities to `账号一` and `账号二`. Identity matching happens inside PostgreSQL.
-Each account uses its own latest valid window snapshot. Multiple authorizations
-for one account share that account's statistics. Missing, invalid, and expired
-windows are labeled per account. `codex_usage_updated_at` timestamps the stored
-account snapshot. The reply labels samples over five minutes old as previous
-records. Percentages have two decimals. Reset, sample, and expiry times use
-Beijing time to the minute.
+The dedicated `wechat_cpr.quota` view discovers every enabled, schedulable
+OpenAI OAuth account with complete upstream account and user identity fields.
+Identity matching happens inside PostgreSQL. Repeated
+authorizations for one upstream identity share one numbered block, ordered by
+CPR creation time. The view exposes at most eight accounts and sixteen
+authorizations per account. If the account limit is exceeded, the reply refuses
+to show a partial result. Missing identity records are excluded with a warning,
+and a response with no identifiable account fails closed. Each account uses its
+own latest valid window snapshot. Missing, invalid, and expired windows are
+labeled per account. `codex_usage_updated_at` timestamps the stored account
+snapshot. The reply labels samples over five minutes old as previous records.
+Percentages have two decimals. Reset, sample, and expiry times use Beijing time
+to the minute.
 
 Reset opportunities and spendable Codex points use each account's first created
 active authorization. The view ranks these records internally by creation order.
@@ -211,11 +216,11 @@ Replies combine each value with its timestamp, use one Beijing-time heading,
 and shorten same-year dates to month/day while retaining years across year
 boundaries. Cached or unavailable data remains explicit.
 
-Each query reads the stored subscription code and displays the recognized
-Sub2API plan label, including `Plus`, `Pro 100`, and `Pro 200`. The next query
-picks up a plan change with the same account number. Missing or conflicting
-plan codes are shown as unconfirmed. The two account blocks share one short
-recommendation.
+Each query reads the current subscription code and displays the recognized
+Sub2API plan label, including `Plus`, `Pro 100`, and `Pro 200`. A new eligible
+account appears on the next query, and a plan change keeps the account number.
+Missing or conflicting plan codes are shown as unconfirmed. All account blocks
+share one short recommendation.
 
 The reader never calls usage/quota management APIs, probes a model, refreshes
 credentials, consumes reset opportunities, or changes account mappings. Only
@@ -238,7 +243,7 @@ The bounded `--revision primary-reset-points` rollout uses a separate receipt
 and rollback snapshot for the primary-record selection and points extension.
 `--revision concise-replies` loads the presentation change with an AstrBot-only
 restart and verifies that the query service's process invocation is unchanged.
-`--revision dual-accounts` uses `--second-account-name` during preparation to
-locate the second upstream identity among the two verified active identities.
-Preparation stores opaque identity fingerprints in the restricted rollout
-receipt and the view matches by fingerprint on subsequent queries.
+`--revision dynamic-accounts` uses a separate receipt and rollback snapshot for
+dynamic account discovery. It does not store account fingerprints or names in
+the repository or in the public view. New eligible accounts are picked up on
+the next read without another deployment.

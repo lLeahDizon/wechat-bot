@@ -34,6 +34,7 @@ User-facing bot changes are recorded here in reverse chronological order. Dates 
 
 - Show each member's CPR-wide place on both the Token and fee boards for the requested period. Equal totals share a place.
 - End ranking replies with the combined Token and USD usage of unbound keys. All member bindings are excluded, including those outside the top ten.
+- Discover all active, schedulable OpenAI OAuth accounts for quota replies, merge repeated authorizations by upstream identity, and number accounts by CPR creation order. New accounts and plan changes appear on the next read, while incomplete identities and more than eight accounts fail safely without exposing account details.
 
 ## 2026-12-14
 

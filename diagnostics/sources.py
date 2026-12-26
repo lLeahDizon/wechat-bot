@@ -239,11 +239,12 @@ class Sources:
         return {**data,'items':data['token_items']}
 
     def account_quota(self):
-        from guard.account_quota import snapshot_data
-        row=self.cpr_sql("SELECT coalesce((SELECT row_to_json(q) FROM wechat_cpr.quota q),'{}'::json)")
-        data=snapshot_data([row] if row else [])
-        return {'source':'cpr','status':data['status'],'accounts':[
-            {**data,'slot':1,'plan_code':row.get('plan_code')}] if row else []}
+        from guard.account_quota import account_snapshots
+        rows=self.cpr_sql("""SELECT coalesce(json_agg(q ORDER BY q.account_slot NULLS LAST,q.record_order NULLS LAST),'[]'::json)
+ FROM (SELECT * FROM wechat_cpr.quota
+       WHERE account_slot IS NULL OR (account_slot<=8 AND record_order<=16)) q""")
+        data=account_snapshots(rows)
+        return {'source':'cpr',**data}
 
     def member_usage(self,target,metrics,period,window,rank,range_start_epoch=None,range_end_epoch=None):
         from diagnostics.protocol import validate

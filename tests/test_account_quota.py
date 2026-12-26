@@ -7,8 +7,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from admin.account_quota_view import binding_sql, view_sql
+from admin.account_quota_view import view_sql
 from admin.account_quota_rollout import SOURCE_PATHS, check_patch
+from admin.provision_cpr import setup_sql
 from diagnostics.protocol import Rejected, evidence, public_result, validate
 from diagnostics.sources import Sources
 from guard.account_quota import account_snapshots, advice_answer, format_account_quota, snapshot_data
@@ -251,10 +252,13 @@ class QuotaSnapshotTests(unittest.TestCase):
 
 class IndependentAccountTests(unittest.TestCase):
     def test_independent_windows_primary_caches_and_one_recommendation(self):
-        first = dict(row(75, age=40, count=2), account_slot=1, plan_code="pro", record_order=1)
-        latest = dict(row(86, count=4), account_slot=1, plan_code="pro", record_order=2)
+        first = dict(row(75, age=40, count=2), account_count=2, account_limit_exceeded=False,
+                     account_slot=1, plan_code="pro", record_order=1)
+        latest = dict(row(86, count=4), account_count=2, account_limit_exceeded=False,
+                      account_slot=1, plan_code="pro", record_order=2)
         second = dict(row(20, count=1), account_slot=2, plan_code="plus", record_order=1,
-                      eligible_records=1, points_balance="32.125",
+                      account_count=2, account_limit_exceeded=False, eligible_records=1,
+                      points_balance="32.125",
                       weekly_reset_at=stamp(NOW + 4 * 86400))
         snapshot = account_snapshots([second, first, latest], NOW)
         proof = evidence("account_quota", snapshot, captured_at=NOW)
@@ -280,16 +284,17 @@ class IndependentAccountTests(unittest.TestCase):
         self.assertIn("剩余80.00%", refreshed)
 
     def test_missing_truncated_or_conflicting_records_are_isolated(self):
-        second = dict(row(35), account_slot=2, plan_code="prolite", record_order=1, eligible_records=1)
-        for first in ([], [dict(row(), account_slot=1, plan_code="pro", record_order=1)]):
-            proof = evidence("account_quota", account_snapshots([*first, second], NOW))
-            text = format_account_quota(proof, now=NOW)
-            self.assertIn("账号一 · 档位暂无法确认", text)
-            self.assertIn("账号二 · Pro 100", text)
-            self.assertIn("剩余65.00%", text)
+        second = dict(row(35), account_count=2, account_limit_exceeded=False,
+                      account_slot=2, plan_code="prolite", record_order=1, eligible_records=1)
+        first = dict(row(), account_count=2, account_limit_exceeded=False,
+                     account_slot=1, plan_code="pro", record_order=1)
+        proof = evidence("account_quota", account_snapshots([first, second], NOW))
+        text = format_account_quota(proof, now=NOW)
+        self.assertIn("账号一 · Pro 200", text)
+        self.assertIn("账号二 · Pro 100", text)
+        self.assertIn("剩余65.00%", text)
 
         private = "test-private@example.invalid"
-        first = dict(row(), account_slot=1, plan_code="pro", record_order=1)
         conflicting = {**first, "plan_code": private, "record_order": 2, "identity": private}
         proof = evidence("account_quota", account_snapshots([first, conflicting, second], NOW))
         self.assertTrue(public_result(proof))
@@ -297,11 +302,60 @@ class IndependentAccountTests(unittest.TestCase):
         self.assertIn("账号一 · 档位暂无法确认", format_account_quota(proof, now=NOW))
         self.assertEqual(proof["data"]["accounts"][0]["status"], "ok")
 
-    def test_missing_slot_remains_visible_even_when_no_rows_exist(self):
-        text = format_account_quota(evidence("account_quota", account_snapshots([], NOW)), now=NOW)
-        self.assertIn("账号一 ·", text)
-        self.assertIn("账号二 ·", text)
-        self.assertEqual(text.count("暂无可用的额度快照"), 2)
+    def test_missing_snapshot_account_remains_visible(self):
+        missing = {
+            "account_count": 2, "account_limit_exceeded": False,
+            "identity_count": 1, "unidentified_records": 0,
+            "eligible_records": 1, "account_slot": 2, "plan_code": "prolite",
+            "record_order": 1, "sampled_at": None,
+            "short_used_percent": None, "short_window_minutes": None, "short_reset_at": None,
+            "weekly_used_percent": None, "weekly_window_minutes": None, "weekly_reset_at": None,
+            "reset_credit_snapshot_present": False, "reset_credit_count": None,
+            "reset_credit_expirations": [], "points_present": False,
+            "points_available": None, "points_unlimited": None, "points_balance": None,
+            "points_sampled_at": None,
+        }
+        first = dict(row(), account_count=2, account_limit_exceeded=False,
+                     account_slot=1, plan_code="pro", record_order=1)
+        text = format_account_quota(
+            evidence("account_quota", account_snapshots([first, missing], NOW)), now=NOW
+        )
+        self.assertIn("账号二 · Pro 100", text)
+        self.assertIn("短期：暂无数据", text)
+
+    def test_three_accounts_are_discovered_and_labeled_in_slot_order(self):
+        rows = []
+        for slot, plan in enumerate(["pro", "prolite", "plus"], 1):
+            rows.append(dict(row(10 * slot), account_count=3, account_limit_exceeded=False,
+                             account_slot=slot, plan_code=plan, record_order=1))
+        data = account_snapshots(rows, NOW)
+        text = format_account_quota(evidence("account_quota", data), now=NOW)
+        self.assertEqual([a["slot"] for a in data["accounts"]], [1, 2, 3])
+        self.assertIn("账号三 · Plus", text)
+
+    def test_nine_accounts_fail_closed_without_partial_output(self):
+        rows = [dict(row(10), account_count=9, account_limit_exceeded=True,
+                     account_slot=1, plan_code="pro", record_order=1)]
+        data = account_snapshots(rows, NOW)
+        self.assertEqual(data["status"], "account_limit_exceeded")
+        text = format_account_quota(evidence("account_quota", data), now=NOW)
+        self.assertIn("超过展示上限", text)
+        self.assertNotIn("账号一 ·", text)
+
+    def test_incomplete_identity_warns_without_hiding_known_accounts(self):
+        known = dict(row(25), account_count=1, account_limit_exceeded=False,
+                     unidentified_records=2, account_slot=1, plan_code="pro", record_order=1)
+        data = account_snapshots([known], NOW)
+        text = format_account_quota(evidence("account_quota", data), now=NOW)
+        self.assertIn("账号一 · Pro 200", text)
+        self.assertIn("有账号身份不完整，未计入", text)
+
+    def test_no_known_identity_uses_unverified_sentinel(self):
+        data = account_snapshots([{
+            "account_slot": None, "account_count": 0, "unidentified_records": 1,
+        }], NOW)
+        text = format_account_quota(evidence("account_quota", data), now=NOW)
+        self.assertIn("关系暂无法核实", text)
 
 
 class QuotaIntentTests(unittest.TestCase):
@@ -443,7 +497,9 @@ class QuotaBoundaryTests(unittest.TestCase):
             with self.assertRaises(Rejected):
                 validate({"op": "account_quota", **extra})
         reader = Sources()
-        with patch.object(reader, "cpr_sql", return_value=dict(row(), eligible_records=1)) as sql:
+        quota_row = dict(row(), account_count=1, account_limit_exceeded=False,
+                         account_slot=1, plan_code="pro", record_order=1)
+        with patch.object(reader, "cpr_sql", return_value=[quota_row]) as sql:
             data = reader.execute({"op": "account_quota"})
         self.assertEqual(data["status"], "ok")
         statement = sql.call_args.args[0]
@@ -455,39 +511,43 @@ class QuotaBoundaryTests(unittest.TestCase):
     def test_view_uses_existing_role_and_only_exposes_safe_projection(self):
         sql = view_sql()
         self.assertIn("security_barrier=true", sql)
-        self.assertIn(
-            "GRANT SELECT ON bot_diagnostics.account_quota TO bot_diagnostics_ro", sql
-        )
-        self.assertIn("REVOKE ALL ON bot_diagnostics.account_quota FROM PUBLIC", sql)
+        self.assertIn("GRANT SELECT ON wechat_cpr.quota TO wechat_cpr_ro", sql)
+        self.assertIn("REVOKE ALL ON wechat_cpr.quota FROM PUBLIC", sql)
         self.assertNotIn("CREATE ROLE", sql)
         self.assertNotIn("ALTER ROLE", sql)
-        self.assertNotIn("GRANT SELECT ON public.accounts", sql)
-        projection = sql.split(") SELECT scope.", 1)[1]
+        self.assertNotIn("GRANT SELECT ON provider_accounts", sql)
+        projection = sql.split("SELECT account_count", 1)[1]
         self.assertNotIn("account_identity", projection)
         self.assertNotIn("user_identity", projection)
         self.assertNotIn("credit_id", sql)
-        self.assertIn("row_number() OVER (ORDER BY a.id)", sql)
-        self.assertIn("codex_credits_snapshot", sql)
+        self.assertIn("row_number() OVER (PARTITION BY w.account_slot ORDER BY w.id)", sql)
+        self.assertIn("account_limit_exceeded", sql)
+        self.assertIn("identity_fingerprint", sql)
+        self.assertIn("FROM provider_accounts a", sql)
+        self.assertIn("rate_limit_reset_credits", sql)
 
-    def test_dual_view_pins_slots_and_projects_only_recognized_plans(self):
-        binding = binding_sql("Fixture Pro 100")
-        self.assertIn("BEGIN READ ONLY", binding)
-        self.assertIn("identities=2 AND unknown=0 AND second_matches=1", binding)
-        with self.assertRaises(ValueError):
-            binding_sql("fixture' invalid")
-        first, second = "a" * 64, "b" * 64
-        with self.assertRaises(ValueError):
-            view_sql([first, first])
-        sql = view_sql([first, second])
-        self.assertIn(f"VALUES (1,'{first}'),(2,'{second}')", sql)
-        self.assertIn("row_number() OVER (PARTITION BY a.account_slot ORDER BY a.id)", sql)
-        self.assertIn("a.plan_code='chatgptpro' THEN 'pro'", sql)
-        self.assertIn("'prolite'", sql)
+    def test_dynamic_view_discovers_slots_and_projects_only_recognized_plans(self):
+        sql = view_sql()
         self.assertIn("security_barrier=true", sql)
-        projection = sql.split(") SELECT count(*)", 1)[1]
-        self.assertNotIn("credentials", projection)
-        self.assertNotIn("fingerprint", projection)
-        self.assertNotIn("name", projection)
+        self.assertIn("row_number() OVER (PARTITION BY w.account_slot ORDER BY w.id)", sql)
+        self.assertIn("row_number() OVER (ORDER BY min(created_at)", sql)
+        self.assertIn("raw_plan_code='chatgptpro' THEN 'pro'", sql)
+        self.assertIn("'prolite'", sql)
+        self.assertIn("account_limit_exceeded", sql)
+        self.assertIn("FROM provider_accounts a", sql)
+        self.assertNotIn("VALUES (1", sql)
+        self.assertNotIn("credentials", sql.split("SELECT account_count", 1)[1])
+        self.assertNotIn("identity_fingerprint", sql.split("SELECT account_count", 1)[1])
+        self.assertNotIn("name", sql.split("SELECT account_count", 1)[1])
+        with self.assertRaises(ValueError):
+            view_sql(["a" * 64, "b" * 64])
+
+    def test_fresh_cpr_setup_also_uses_dynamic_quota_view(self):
+        sql = setup_sql({"member_aaaaaaaaaaaaaaaa": "key_test"}, "acct_test", "a" * 48)
+        self.assertIn("CREATE VIEW wechat_cpr.quota", sql)
+        self.assertIn("FROM provider_accounts a", sql)
+        self.assertIn("account_limit_exceeded", sql)
+        self.assertNotIn("WHERE a.id='acct_test'", sql)
 
     def test_stale_or_missing_quota_never_calls_model_for_detailed_followup(self):
         for proof in [

@@ -2,6 +2,7 @@
 import re
 
 from diagnostics.protocol import SUBJECT_RE
+from .account_quota_view import view_sql
 
 # Keep the existing personal lookup separate. Only this aggregate can see
 # unbound keys, and it never returns a key reference or an unbound row.
@@ -113,36 +114,6 @@ $usage$;
 REVOKE ALL ON FUNCTION wechat_cpr.usage(timestamptz,timestamptz) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION wechat_cpr.usage(timestamptz,timestamptz) TO wechat_cpr_ro;
 {RANKING_SQL}
-CREATE VIEW wechat_cpr.quota AS
-SELECT 1 AS record_order,1 AS eligible_records,1 AS identity_count,0 AS unidentified_records,
-       CASE WHEN a.plan_type IN ('free','go','plus','prolite','pro','promax','team','business','enterprise')
-            THEN a.plan_type END AS plan_code,
-       extract(epoch FROM a.quota_observed_at)::double precision AS sampled_at,
-       (s.w->>'reset_at')::double precision AS short_reset_at,
-       (s.w->>'used_percent')::numeric AS short_used_percent,
-       (s.w->>'limit_window_seconds')::integer / 60 AS short_window_minutes,
-       (l.w->>'reset_at')::double precision AS weekly_reset_at,
-       (l.w->>'used_percent')::numeric AS weekly_used_percent,
-       (l.w->>'limit_window_seconds')::integer / 60 AS weekly_window_minutes,
-       jsonb_typeof(a.provider_quota_json->'credits')='object' AS points_present,
-       (a.provider_quota_json#>>'{{credits,has_credits}}')::boolean AS points_available,
-       (a.provider_quota_json#>>'{{credits,unlimited}}')::boolean AS points_unlimited,
-       (a.provider_quota_json#>>'{{credits,balance}}')::numeric AS points_balance,
-       extract(epoch FROM a.quota_observed_at)::double precision AS points_sampled_at
-FROM public.provider_accounts a
-LEFT JOIN LATERAL (
-    SELECT w FROM (VALUES (a.provider_quota_json#>'{{rate_limits_by_limit_id,codex,primary_window}}'),
-                          (a.provider_quota_json#>'{{rate_limits_by_limit_id,codex,secondary_window}}')) j(w)
-    WHERE (w->>'limit_window_seconds')::integer BETWEEN 60 AND 86399 LIMIT 1
-) s ON true
-LEFT JOIN LATERAL (
-    SELECT w FROM (VALUES (a.provider_quota_json#>'{{rate_limits_by_limit_id,codex,primary_window}}'),
-                          (a.provider_quota_json#>'{{rate_limits_by_limit_id,codex,secondary_window}}')) j(w)
-    WHERE (w->>'limit_window_seconds')::integer BETWEEN 86400 AND 31536000
-    ORDER BY (w->>'limit_window_seconds')::integer DESC LIMIT 1
-) l ON true
-WHERE a.id='{account}' AND a.enabled AND a.provider_kind='openai';
 GRANT USAGE ON SCHEMA wechat_cpr TO wechat_cpr_ro;
-GRANT SELECT ON wechat_cpr.coverage,wechat_cpr.quota TO wechat_cpr_ro;
 COMMIT;
-"""
+""" + view_sql()

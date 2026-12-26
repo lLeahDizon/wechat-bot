@@ -11,7 +11,18 @@ import time
 BJT = datetime.timezone(datetime.timedelta(hours=8), "Asia/Shanghai")
 MAX_EPOCH = 253402300799
 STALE_SECONDS = 300
-ACCOUNT_LABELS = {1: "账号一", 2: "账号二"}
+MAX_ACCOUNTS = 8
+MAX_RECORDS_PER_ACCOUNT = 16
+ACCOUNT_LABELS = {
+    1: "账号一",
+    2: "账号二",
+    3: "账号三",
+    4: "账号四",
+    5: "账号五",
+    6: "账号六",
+    7: "账号七",
+    8: "账号八",
+}
 PLAN_LABELS = {
     "free": "Free",
     "go": "Go",
@@ -145,24 +156,23 @@ def percentage(value):
         return None
 
 
-def snapshot_data(rows, now=None):
+def snapshot_data(rows, now=None, *, allow_unidentified=False):
     """Only a view's bounded anonymous fields enter this pure normalizer."""
     now = time.time() if now is None else now
     empty = {"scope": "shared_upstream_account", "status": "unavailable", "windows": []}
     if (
         not isinstance(rows, list)
-        or not 1 <= len(rows) <= 16
+        or not 1 <= len(rows) <= MAX_RECORDS_PER_ACCOUNT
         or any(not isinstance(r, dict) for r in rows)
     ):
         return empty
     if any(
-        any(
-            type(r.get(k)) is not int
-            for k in ["eligible_records", "identity_count", "unidentified_records"]
-        )
-        or r.get("eligible_records") != len(rows)
+        any(type(r.get(k)) is not int or isinstance(r.get(k), bool)
+            for k in ["eligible_records", "identity_count", "unidentified_records"])
+        or (r.get("eligible_records") < len(rows)
+            if allow_unidentified else r.get("eligible_records") != len(rows))
         or r.get("identity_count") != 1
-        or r.get("unidentified_records") != 0
+        or (not allow_unidentified and r.get("unidentified_records") != 0)
         for r in rows
     ):
         return {**empty, "status": "identity_unverified"}
@@ -210,40 +220,90 @@ def snapshot_data(rows, now=None):
                 "reset_at": reset,
             }
         )
-    return {
+    result = {
         "scope": "shared_upstream_account",
         "status": "ok",
         "windows": windows,
         "reset_credits": reset_credit_data(rows, now),
         "points": point_data(rows, now),
     }
+    if allow_unidentified:
+        result["unidentified_records"] = rows[0]["unidentified_records"]
+    return result
 
 
 def account_snapshots(rows, now=None):
-    """Validate each pinned account's rows and format an anonymous response."""
+    """Validate dynamically discovered account rows and format an anonymous response."""
     now = time.time() if now is None else now
     scope = "upstream_accounts"
-    if not isinstance(rows, list) or len(rows) > 32 or any(not isinstance(row, dict) for row in rows):
+    if not isinstance(rows, list) or len(rows) > MAX_ACCOUNTS * MAX_RECORDS_PER_ACCOUNT + 1 \
+            or any(not isinstance(row, dict) for row in rows):
         return {"scope": scope, "status": "unavailable"}
     if rows and all("account_slot" not in row for row in rows):
         return snapshot_data(rows, now)
 
-    groups = {slot: [] for slot in ACCOUNT_LABELS}
+    metadata = [row for row in rows if row.get("account_slot") is None]
+    if metadata:
+        if len(metadata) != 1:
+            return {"scope": scope, "status": "unavailable"}
+        sentinel = metadata[0]
+        if (sentinel.get("account_count") != 0
+                or type(sentinel.get("unidentified_records")) is not int
+                or sentinel.get("unidentified_records") <= 0):
+            return {"scope": scope, "status": "unavailable"}
+        return {
+            "scope": scope,
+            "status": "identity_unverified",
+            "accounts": [],
+            "account_count": 0,
+            "unidentified_records": sentinel["unidentified_records"],
+        }
+
+    account_count = rows[0].get("account_count") if rows else 0
+    unidentified = rows[0].get("unidentified_records") if rows else 0
+    limit_exceeded = rows[0].get("account_limit_exceeded") if rows else False
+    if (type(account_count) is not int or not 1 <= account_count <= 64
+            or type(unidentified) is not int or unidentified < 0
+            or type(limit_exceeded) is not bool
+            or any(row.get("account_count") != account_count
+                   or row.get("unidentified_records") != unidentified
+                   or row.get("account_limit_exceeded") != limit_exceeded
+                   for row in rows)):
+        return {"scope": scope, "status": "unavailable"}
+    if limit_exceeded:
+        return {
+            "scope": scope,
+            "status": "account_limit_exceeded",
+            "account_count": account_count,
+            "unidentified_records": unidentified,
+        }
+    if account_count > MAX_ACCOUNTS:
+        return {"scope": scope, "status": "unavailable"}
+
+    groups = {}
     for row in rows:
         slot = row.get("account_slot")
-        if type(slot) is not int or slot not in groups:
+        if type(slot) is not int or isinstance(slot, bool) or not 1 <= slot <= MAX_ACCOUNTS:
             return {"scope": scope, "status": "unavailable"}
-        groups[slot].append(row)
+        groups.setdefault(slot, []).append(row)
 
     accounts = []
-    for slot, group in groups.items():
-        snapshot = snapshot_data(group, now)
-        plan = group[0].get("plan_code") if group else None
-        if (snapshot["status"] != "ok" or not isinstance(plan, str) or plan not in PLAN_LABELS
-                or any(row.get("plan_code") != plan for row in group)):
+    for slot in sorted(groups):
+        group = groups[slot]
+        snapshot = snapshot_data(group, now, allow_unidentified=True)
+        plans = {row.get("plan_code") for row in group}
+        plan = next(iter(plans)) if len(plans) == 1 else None
+        if (snapshot["status"] != "ok" or not isinstance(plan, str)
+                or plan not in PLAN_LABELS):
             plan = None
         accounts.append({"slot": slot, "plan_code": plan, **snapshot})
-    return {"scope": scope, "status": "ok", "accounts": accounts}
+    return {
+        "scope": scope,
+        "status": "ok",
+        "accounts": accounts,
+        "account_count": account_count,
+        "unidentified_records": unidentified,
+    }
 
 
 def primary_record(rows):
@@ -464,9 +524,13 @@ def format_account_quota(result, tone="default", now=None):
                 lines.extend([*details[:2], " · ".join(details[2:])])
             else:
                 lines.extend(details)
+        if data.get("unidentified_records", 0) > 0:
+            lines.append("有账号身份不完整，未计入。")
     else:
         if data.get("status") == "identity_unverified":
-            return "共享账号关系暂无法核实，本次不合并或猜测额度。"
+            return "共享账号关系暂无法核实，有账号身份不完整，未计入。"
+        if data.get("status") == "account_limit_exceeded":
+            return "共享账号超过展示上限（最多8个），本次不展示部分结果。"
         details = _account_lines(data, now)
         if len(details) == 1:
             return details[0] + "，本次不猜测百分比。"

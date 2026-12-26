@@ -315,8 +315,8 @@ async def check():
       'points_present':True,'points_available':True,'points_unlimited':False,
       'points_balance':'12345.6789015000','points_sampled_at':now-10,
       'reset_credit_expirations':[iso(now+864000),iso(now+950400)]}
-  first_quota={**qr,'account_slot':1,'plan_code':'pro'}
-  second_quota={**qr,'account_slot':2,'plan_code':'plus','eligible_records':1,
+  first_quota={**qr,'account_count':2,'account_limit_exceeded':False,'account_slot':1,'plan_code':'pro'}
+  second_quota={**qr,'account_count':2,'account_limit_exceeded':False,'account_slot':2,'plan_code':'plus','eligible_records':1,
                 'weekly_used_percent':27,'reset_credit_count':1,'reset_credit_expirations':[iso(now+864000)],
                 'points_balance':'35.25'}
   quota_queries=[]
@@ -352,7 +352,12 @@ async def check():
   assert '具体建议' in detail_text and '账号二 · Pro 100' in detail_text
   assert guard.engine.db.execute('SELECT requests FROM usage').fetchone()[0]==requests_before+1
   await guard.terminate()
-  print(json.dumps({'independent_account_quota_replayed':True,
+  dynamic_rows=[{**first_quota,'account_count':3},{**second_quota,'account_count':3},
+                {**second_quota,'account_count':3,'account_slot':3,'plan_code':'prolite'}]
+  dynamic=quota_module.account_snapshots(dynamic_rows)
+  assert dynamic['status']=='ok' and dynamic['account_count']==3 and len(dynamic['accounts'])==3
+  assert quota_module.account_snapshots([{**first_quota,'account_count':9,'account_limit_exceeded':True}])['status']=='account_limit_exceeded'
+  print(json.dumps({'dynamic_account_quota_replayed':True,'independent_account_quota_replayed':True,
       'account_points_local':True,'primary_reset_record':True,'account_quota_local_without_model':True,'account_quota_detail_one_call':True,'account_quota_strict_mention':True,'framework_import':True,'real_star_instantiation':True,'async_thread_usage_recording':True,'gentle_identity':True,'actual_member_bindings_replayed':3,'both_self_usage_selectors':True,'both_persona_formats':True,'public_alias_queries':3,'usage_personal_and_rank_replayed':True,'usage_dates_and_record_cost_replayed':True,'usage_commentary_and_auto_units_replayed':True,'question_review_isolated':True,'owner_aliases_recognized':True,'raw_identities_absent_from_model_input':True,'privacy_before_model':True,'feedback_two_stage_calls':2,'feedback_dedup_and_local_listing':True,'feedback_rollback':True,'clarification_same_sender_and_mention':True,'clarification_total_model_calls':2,'automatic_stat_units_replayed':True,'only_two_terminal_outcomes':True,'all_member_server_writes_disabled':True,'general_topics_and_public_research':True,'strict_mention_and_persistent_group_context':True,'nonmention_messages_no_reply_or_history_read':True,'group_context_speaker_anonymized':True,'league_one_call_and_no_server_queries':True,'league_repeat_and_faq_local':True,'esports_internal_sources_no_visible_footer':True,'lol_version_question_recognized':True,'prediction_summary_and_key_focus':True,'reminders_member_confirmation_and_native_client_send_dedup':True,'actual_server_writes':0,'actual_model_calls':0,'actual_messages_sent':0}))
 asyncio.run(check())
 '''
