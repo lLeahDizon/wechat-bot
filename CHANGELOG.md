@@ -4,6 +4,8 @@ User-facing bot changes are recorded here in reverse chronological order. Dates 
 
 ## Unreleased
 
+- 修复动态账号额度部署验证中详细建议追问的模型调用挂钩，确保验证覆盖实际插件入口。
+
 - 家庭作业群按任务选择模型，支持确认后制作手抄报、线稿、插画、学习海报和思维导图，提供 PNG 或 A4 PDF。
 
 - 家庭作业群支持暂存和恢复本人多个任务，待确认方案 30 分钟后解除关联。新话题不再被旧取页方案拦截。明确要求生成手抄报线稿时提示工具缺失。

@@ -340,11 +340,11 @@ async def check():
   assert guard.engine.db.execute('SELECT requests FROM usage').fetchone()[0]==requests_before
   await guard.guard_message(E('账号用量','frame-account-quota-not-mentioned',mentioned=False))
   assert len(quota_queries)==1 and len(sent)==sent_before+1
-  quota_calls=[];original_advice=quota_module.advice_answer
+  quota_calls=[];original_advice=m.advice_answer
   def quota_model(data,*args):
    quota_calls.append(data)
    return {'answer':'先缩小复现范围，按模块定位，复杂根因再提高推理强度。'},{'input_tokens':3,'output_tokens':1}
-  quota_module.advice_answer=lambda data,*args:original_advice(data,None,None,quota_model)
+  m.advice_answer=lambda data,*args:original_advice(data,None,None,quota_model)
   second_quota['plan_code']='prolite'
   await guard.guard_message(E('具体展开说说','frame-account-quota-advice',sender='fixture-quota-member'))
   assert len(quota_queries)==2 and len(quota_calls)==1
