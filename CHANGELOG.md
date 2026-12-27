@@ -4,6 +4,8 @@ User-facing bot changes are recorded here in reverse chronological order. Dates 
 
 ## Unreleased
 
+- 移除已停用的家庭作业群机器人及其版本检查入口，保留原群的版本检查方式。
+
 - 家庭作业群按任务选择模型，支持确认后制作手抄报、线稿、插画、学习海报和思维导图，提供 PNG 或 A4 PDF。
 
 - 家庭作业群支持暂存和恢复本人多个任务，待确认方案 30 分钟后解除关联。新话题不再被旧取页方案拦截。明确要求生成手抄报线稿时提示工具缺失。
